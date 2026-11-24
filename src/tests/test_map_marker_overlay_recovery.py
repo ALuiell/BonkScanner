@@ -404,6 +404,66 @@ class OverlayMarkerRecoveryTests(unittest.TestCase):
         self.assertEqual(self.overlay._map_marker_failures, 0)
         self.assertEqual(len(self.recovery_events()), 1)
 
+    def test_map_closed_during_poll_does_not_publish_old_full_map_geometry(self):
+        self.cfg["map_markers"]["minimap_enabled"] = False
+        address = self.fixture.state["full_map"] + self.client.FULL_MAP_OPEN_COUNT_OFFSET
+        resolve_player = self.client._resolve_player
+
+        def close_after_open_sample():
+            self.memory.i32s[address] = 0
+            return resolve_player()
+
+        with patch.object(self.client, "_resolve_player", side_effect=close_after_open_sample):
+            self.tick()
+        snapshot = self.overlay._map_marker_latest_snapshot
+        self.assertFalse(snapshot.map_open)
+        self.assertIsNone(snapshot.viewport)
+        self.assertTrue(snapshot.map_read_succeeded)
+        self.assertEqual(self.ids(snapshot), self.ids(self.before))
+        self.assertIs(self.tracker._client, self.client)
+        self.assertEqual(self.layer.set_snapshot.call_args.args[0], snapshot)
+
+        self.memory.i32s[address] = 1
+        self.assertTrue(self.tick(0.025))
+        reopened = self.overlay._map_marker_latest_snapshot
+        self.assertTrue(reopened.map_open)
+        self.assertIsNotNone(reopened.viewport)
+        self.assertEqual(self.ids(reopened), self.ids(self.before))
+
+    def test_final_map_visibility_read_error_hides_geometry_and_retries(self):
+        self.cfg["map_markers"]["minimap_enabled"] = False
+        address = self.fixture.state["full_map"] + self.client.FULL_MAP_OPEN_COUNT_OFFSET
+        original_read = self.memory.read_i32
+        reads = 0
+
+        def fail_final_open_read(value):
+            nonlocal reads
+            if value == address:
+                reads += 1
+                if reads == 2:
+                    raise MemoryReadError("injected final map visibility failure")
+            return original_read(value)
+
+        with patch.object(self.memory, "read_i32", side_effect=fail_final_open_read):
+            self.tick()
+        snapshot = self.overlay._map_marker_latest_snapshot
+        self.assertEqual(reads, 2)
+        self.assertFalse(snapshot.map_open)
+        self.assertIsNone(snapshot.viewport)
+        self.assertFalse(snapshot.map_read_succeeded)
+        self.assertEqual(self.ids(snapshot), self.ids(self.before))
+        self.assertIs(self.tracker._client, self.client)
+        self.assertEqual(self.overlay._map_marker_failures, 0)
+        self.assertEqual(self.overlay._map_marker_retry_at, 0.0)
+        self.tracker.recover.assert_not_called()
+
+        self.assertTrue(self.tick(0.025))
+        healthy = self.overlay._map_marker_latest_snapshot
+        self.assertTrue(healthy.map_read_succeeded)
+        self.assertTrue(healthy.map_open)
+        self.assertIsNotNone(healthy.viewport)
+        self.assertEqual(self.ids(healthy), self.ids(self.before))
+
     def test_manual_placement_is_not_a_fresh_map_read(self):
         self.tick()
         self.overlay._fail_map_marker_update(RuntimeError("redraw"))

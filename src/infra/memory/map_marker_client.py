@@ -296,6 +296,14 @@ class MapMarkerMemoryClient:
         if self._owns_memory and hasattr(self.memory, "close"):
             self.memory.close()
 
+    def read_full_map_open(self, full_map: int | None = None) -> bool:
+        """Read visibility for the resolved FullMap without rebuilding its viewport."""
+        if full_map is None:
+            full_map = self._full_map_ptr
+        return bool(
+            full_map and self.memory.read_i32(full_map + self.FULL_MAP_OPEN_COUNT_OFFSET) > 0
+        )
+
     def poll(
         self,
         *,
@@ -327,9 +335,7 @@ class MapMarkerMemoryClient:
         world_size = float(
             self.memory.read_float(full_map + self.FULL_MAP_WORLD_SIZE_OFFSET)
         )
-        map_open = bool(
-            self.memory.read_i32(full_map + self.FULL_MAP_OPEN_COUNT_OFFSET) > 0
-        )
+        map_open = self.read_full_map_open(full_map)
         if map_open and not self._map_was_open:
             self._viewport_cache = None
         viewport = (
