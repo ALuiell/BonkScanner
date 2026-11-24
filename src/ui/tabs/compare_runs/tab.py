@@ -579,7 +579,16 @@ class CompareRunsTab:
             return
 
         active_state = getattr(self._library, "active_state", None)
-        if not refresh_index and self._list_signature is not None and active_state is not None:
+        sort_mode = self._compare_runs_sort_mode()
+        live_recording = active_state is not None and active_state.status == RECORDING
+        # Only live metadata ticks may bypass reconciliation; a new sort
+        # mode or terminal recording state must apply the requested order.
+        if (
+            not refresh_index
+            and live_recording
+            and self._list_signature is not None
+            and self._list_signature[0] == sort_mode
+        ):
             self._list_longest_seconds = max(
                 self._list_longest_seconds,
                 int(active_state.metadata.duration_seconds or 0),
@@ -606,14 +615,19 @@ class CompareRunsTab:
                 self._filter_compare_run_list("b")
                 return
 
-        vods = sort_recordings(self._library.index, self._compare_runs_sort_mode())
-        existing_paths = tuple(self._list_items["a"])
+        vods = sort_recordings(self._library.index, sort_mode)
+        # The dictionary retains insertion order, not the sorted Qt order.
+        existing_paths = tuple(
+            str(list_a.item(row).data(Qt.UserRole))
+            for row in range(list_a.count())
+            if list_a.item(row).data(Qt.UserRole)
+        )
         by_path = {str(vod.path): vod for vod in vods}
         if (
-            getattr(self._library, "active_state", None) is not None
+            live_recording
             and set(existing_paths) == set(by_path)
             and self._list_signature is not None
-            and self._list_signature[0] == self._compare_runs_sort_mode()
+            and self._list_signature[0] == sort_mode
         ):
             vods = [by_path[path] for path in existing_paths]
         selected_a = self._vod_a.metadata.path if self._vod_a is not None else None
@@ -629,7 +643,7 @@ class CompareRunsTab:
         # selection nor the set of recordings, so without it the early return
         # below eats the repaint and the combo box silently does nothing.
         signature = (
-            self._compare_runs_sort_mode(),
+            sort_mode,
             tuple(str(vod.path) for vod in vods),
         )
         if refresh_index:

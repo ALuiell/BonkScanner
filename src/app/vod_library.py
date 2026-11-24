@@ -503,8 +503,12 @@ class VodLibrary:
         if self._disposed:
             return
         before = self.index
+        previous = self._active_state
         self._active_state = None if state.status == DISCARDED else state
-        if self.index != before:
+        # Status-only transitions also affect the LIVE indicator and whether
+        # chooser ordering is frozen, even if the last metadata is unchanged.
+        status_changed = previous is None or previous.status != state.status
+        if self.index != before or status_changed:
             callback_error = None
             for _invalidate, repaint, live_repaint in tuple(self._subscribers):
                 try:

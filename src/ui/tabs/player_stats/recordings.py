@@ -650,7 +650,16 @@ class RecordingsTab:
 
         vods = list(self._library.index)
         active_state = getattr(self._library, "active_state", None)
-        if not refresh_index and self._list_signature is not None and active_state is not None:
+        sort_mode = self._recordings_sort_mode()
+        live_recording = active_state is not None and active_state.status == RECORDING
+        # Only live metadata ticks may bypass reconciliation; a new sort
+        # mode or terminal recording state must apply the requested order.
+        if (
+            not refresh_index
+            and live_recording
+            and self._list_signature is not None
+            and self._list_signature[0] == sort_mode
+        ):
             self._list_longest_seconds = max(
                 self._list_longest_seconds,
                 int(active_state.metadata.duration_seconds or 0),
@@ -664,7 +673,6 @@ class RecordingsTab:
                 )
                 return
         selected_path = self._loaded_vod.metadata.path if self._loaded_vod is not None else None
-        sort_mode = self._recordings_sort_mode()
         # Search only hides existing rows. Sort order and membership describe
         # the widget tree; metadata changes are applied to those rows in place.
         if refresh_index:
@@ -684,7 +692,7 @@ class RecordingsTab:
         )
         match_by_path = {str(vod.path): vod for vod in matches}
         if (
-            getattr(self._library, "active_state", None) is not None
+            live_recording
             and set(existing_paths) == set(match_by_path)
             and self._list_signature is not None
             and self._list_signature[0] == sort_mode
