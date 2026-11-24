@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 
 from ui.footer import FOOTER_HEIGHT, build_footer
 from src.tests.support.themes import FooterAppearance
-from ui.themes.providers.halloween_effects.support import CLIMB_SECONDS, READ_SECONDS, TOTAL_SECONDS
+from ui.themes.providers.halloween_effects.support import CLIMB_SECONDS, GRIP_STEPS, READ_SECONDS, TOTAL_SECONDS
 
 qt = QApplication.instance() or QApplication([])
 
@@ -150,6 +150,73 @@ class HalloweenSupportTests(unittest.TestCase):
         spider.art.grab()
         self.assertEqual(spider.art.raster.toImage(), angry)
         self.assertIs(spider.art.renderer, renderer)
+
+    def test_spider_prepares_body_and_reuses_bounded_leg_frames(self):
+        spider = self.show_card()
+        art = spider.art
+        self.assertFalse(art.raster.isNull())
+        body_key = art.raster.cacheKey()
+        self.assertEqual(len(art.leg_frames), 0)
+        art.prepare_legs()
+        self.assertGreater(len(art.leg_frames), 0)
+        self.assertLessEqual(len(art.leg_frames), 4)
+        for _ in range(2 * (GRIP_STEPS + 1)):
+            art.prepare_legs()
+        self.assertEqual(len(art.leg_frames), 2 * (GRIP_STEPS + 1))
+        keys = {key: frame.cacheKey() for key, frame in art.leg_frames.items()}
+        with patch.object(art, '_draw_leg', side_effect=AssertionError('warm cache repainted')), \
+                patch.object(art.renderer, 'render', side_effect=AssertionError('SVG repainted')):
+            for elapsed in (1.0, 1.35, 1.8, 2.7, 4.6, CLIMB_SECONDS, 8.0):
+                self.settle_at(spider, elapsed)
+                art.grab()
+        self.assertEqual(art.raster.cacheKey(), body_key)
+        self.assertEqual({key: frame.cacheKey() for key, frame in art.leg_frames.items()}, keys)
+        spider.stop()
+        spider.start(thank_you=True)
+        self.assertEqual({key: frame.cacheKey() for key, frame in art.leg_frames.items()}, keys)
+
+    def test_leg_cache_replaces_old_dpi_and_releases_on_dispose(self):
+        spider = self.show_card()
+        art = spider.art
+        old = art._leg_frame(True, 0)
+        old_density = art.leg_density
+        with patch.object(art, 'devicePixelRatioF', return_value=old_density + 1):
+            new = art._leg_frame(True, 0)
+            self.assertEqual(art.leg_density, old_density + 1)
+            self.assertEqual(len(art.leg_frames), 1)
+            self.assertNotEqual(new.cacheKey(), old.cacheKey())
+            art._ensure_raster()
+            self.assertEqual(art.raster_density, max(2.0, old_density + 1))
+        spider.dispose()
+        self.assertFalse(art.leg_frames)
+        self.assertTrue(art.raster.isNull())
+
+    def test_thread_and_sprite_dirty_regions_and_stable_geometry(self):
+        spider = self.show_card()
+        spider.elapsed = .1
+        spider._render()
+        with patch.object(spider.art, 'update') as update:
+            spider.elapsed = .2
+            spider._render()
+            rect = update.call_args.args[0]
+            self.assertEqual(rect.width(), 24)
+            self.assertEqual(rect.height(), spider.host.height())
+            update.reset_mock()
+            spider.elapsed = 2.0  # Skip directly past the thread phase.
+            spider._render()
+            update.assert_called_once_with()
+        spider.elapsed = CLIMB_SECONDS
+        spider._render()
+        with patch.object(spider.art, 'setGeometry') as art_geometry, \
+                patch.object(spider.plaque, 'resize') as resize, \
+                patch.object(spider.plaque, 'move') as move, \
+                patch.object(spider.plaque, 'setVisible') as visible, \
+                patch.object(spider.plaque.action, 'move') as action_move, \
+                patch.object(spider.plaque.close_button, 'move') as close_move:
+            spider.elapsed += .016
+            spider._render()
+            for operation in (art_geometry, resize, move, visible, action_move, close_move):
+                operation.assert_not_called()
 
     def test_support_button_opens_the_real_popup_without_hiding_corner(self):
         spider = self.show_card()

@@ -17,6 +17,13 @@ CLIMB_SECONDS = 5.05
 READ_SECONDS = 8.0
 EXIT_SECONDS = .45
 TOTAL_SECONDS = CLIMB_SECONDS + READ_SECONDS + EXIT_SECONDS
+GRIP_STEPS = 32
+
+
+def _raster_density(widget):
+    # Keep 2x antialiasing on ordinary displays, but do not supersample
+    # an already high-DPI backing store again.
+    return max(2.0, widget.devicePixelRatioF())
 
 
 def polygon(points):
@@ -86,6 +93,9 @@ class _SpiderArt(QWidget):
             self.asset_name = "support-spider.svg"
             self.raster = QPixmap()
             self.raster_density = None
+            self.leg_density = None
+            self.leg_frames = {}
+            self._warm_index = 0
             self.hide()
 
     def set_thank_you(self, thank_you):
@@ -100,7 +110,18 @@ class _SpiderArt(QWidget):
         self.raster_density = None
         self.raster = QPixmap()
 
-    def _draw_gripping_legs(self, painter):
+    def _ensure_raster(self):
+        density = _raster_density(self)
+        if density != self.raster_density:
+            self.raster = QPixmap(round(180 * density), round(157.5 * density))
+            self.raster.setDevicePixelRatio(density)
+            self.raster.fill(Qt.transparent)
+            cache = QPainter(self.raster)
+            self.renderer.render(cache, QRectF(0, 0, 180, 157.5))
+            cache.end()
+            self.raster_density = density
+
+    def _grips(self):
         c = self.controller
         climb = c.elapsed - c.thread_seconds
         if 0 <= climb < c.climb_seconds:
@@ -111,29 +132,80 @@ class _SpiderArt(QWidget):
         else:
             left_grip, right_grip = .6, -.3
 
+        return left_grip, right_grip
+
+    @staticmethod
+    def _draw_leg(painter, left, grip):
         gradient = QLinearGradient(0, 0, 320, 280)
         gradient.setColorAt(0, QColor("#73504b"))
         gradient.setColorAt(.35, QColor("#332939"))
         gradient.setColorAt(1, QColor("#180a28"))
-        for left, grip in ((True, left_grip), (False, right_grip)):
-            sx, elbow_x = (96, 54) if left else (224, 266)
-            tip_x = 154 if left else 166
-            tip_y = 4 + grip * 14
-            leg = QPainterPath(QPointF(sx, 133))
-            leg.lineTo(elbow_x, 79 - grip * 14 * .48)
-            leg.lineTo(101 if left else 219, 28 + grip * 3)
-            leg.lineTo(tip_x, tip_y)
-            painter.setPen(QPen(QColor("#080609"), 22, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-            painter.drawPath(leg)
-            painter.setPen(QPen(gradient, 14, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-            painter.drawPath(leg)
-            painter.setPen(QPen(QColor("#ec8844"), 3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-            painter.drawPath(leg)
-            claw = QPainterPath(QPointF(tip_x + (-4 if left else 4), tip_y - 6))
-            claw.lineTo(160, tip_y + 3)
-            claw.lineTo(tip_x + (-2 if left else 2), tip_y + 12)
-            painter.setPen(QPen(QColor("#1d1124"), 6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-            painter.drawPath(claw)
+        sx, elbow_x = (96, 54) if left else (224, 266)
+        tip_x = 154 if left else 166
+        tip_y = 4 + grip * 14
+        leg = QPainterPath(QPointF(sx, 133))
+        leg.lineTo(elbow_x, 79 - grip * 14 * .48)
+        leg.lineTo(101 if left else 219, 28 + grip * 3)
+        leg.lineTo(tip_x, tip_y)
+        painter.setPen(QPen(QColor("#080609"), 22, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.drawPath(leg)
+        painter.setPen(QPen(gradient, 14, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.drawPath(leg)
+        painter.setPen(QPen(QColor("#ec8844"), 3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.drawPath(leg)
+        claw = QPainterPath(QPointF(tip_x + (-4 if left else 4), tip_y - 6))
+        claw.lineTo(160, tip_y + 3)
+        claw.lineTo(tip_x + (-2 if left else 2), tip_y + 12)
+        painter.setPen(QPen(QColor("#1d1124"), 6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        painter.drawPath(claw)
+
+    def _ensure_leg_density(self):
+        density = self.devicePixelRatioF()
+        if density != self.leg_density:
+            self.leg_frames.clear()
+            self._warm_index = 0
+            self.leg_density = density
+
+    def _leg_frame(self, left, index):
+        self._ensure_leg_density()
+        key = left, index
+        frame = self.leg_frames.get(key)
+        if frame is None:
+            # Tight, padded bounds include the claw at its highest position.
+            rect = QRectF(-70 if left else -6, -100, 76, 100)
+            density = self.leg_density
+            frame = QPixmap(math.ceil(rect.width() * density),
+                            math.ceil(rect.height() * density))
+            frame.setDevicePixelRatio(density)
+            frame.fill(Qt.transparent)
+            p = QPainter(frame)
+            p.setRenderHint(QPainter.Antialiasing)
+            p.translate(-rect.x() - 90, -rect.y() - 85)
+            p.scale(.5625, .5625)
+            self._draw_leg(p, left, 2 * index / GRIP_STEPS - 1)
+            p.end()
+            self.leg_frames[key] = frame
+        return frame
+
+    def prepare_legs(self):
+        # Spread the bounded cache preparation across the silk-only phase,
+        # rather than freezing the UI to render a full bank at startup.
+        self._ensure_leg_density()
+        deadline = time.perf_counter() + .002
+        count = 0
+        while self._warm_index < 2 * (GRIP_STEPS + 1) and count < 4:
+            left = self._warm_index < GRIP_STEPS + 1
+            self._leg_frame(left, self._warm_index % (GRIP_STEPS + 1))
+            self._warm_index += 1
+            count += 1
+            if time.perf_counter() >= deadline:
+                break
+
+    def _draw_gripping_legs(self, painter):
+        for left, grip in zip((True, False), self._grips()):
+            index = max(0, min(GRIP_STEPS, round((grip + 1) * GRIP_STEPS / 2)))
+            frame = self._leg_frame(left, index)
+            painter.drawPixmap(QPointF(-70 if left else -6, -100), frame)
 
     def paintEvent(self, _event):  # noqa: N802
         c = self.controller
@@ -151,24 +223,12 @@ class _SpiderArt(QWidget):
             p.setPen(QPen(c.package.color("#63536e"), 1))
             p.drawLine(QPointF(x - 6, 0), QPointF(x + 5, 9))
             p.drawLine(QPointF(x + 7, 0), QPointF(x - 5, 9))
-            density = self.devicePixelRatioF() * 2
-            if density != self.raster_density:
-                self.raster = QPixmap(round(180 * density), round(157.5 * density))
-                self.raster.setDevicePixelRatio(density)
-                self.raster.fill(Qt.transparent)
-                cache = QPainter(self.raster)
-                self.renderer.render(cache, QRectF(0, 0, 180, 157.5))
-                cache.end()
-                self.raster_density = density
+            self._ensure_raster()
             p.save()
             p.translate(x, y)
             p.rotate(.65 * math.sin(c.elapsed * 1.7))
-            p.save()
-            p.translate(-90, -85)
-            p.scale(.5625, .5625)
-            self._draw_gripping_legs(p)
-            p.restore()
             p.setRenderHint(QPainter.SmoothPixmapTransform)
+            self._draw_gripping_legs(p)
             p.drawPixmap(QRectF(-90, -85, 180, 157.5), self.raster, QRectF(self.raster.rect()))
             p.restore()
             p.setPen(QPen(c.package.color("#b99bcc"), 1.1))
@@ -231,8 +291,8 @@ class _SpiderPlaque(QWidget):
 
     def _ensure_raster(self):
         # Glyph hinting at a new fractional Y on every frame makes the text
-        # shimmer. Rasterize the stationary card once at 2x display density.
-        density = self.devicePixelRatioF() * 2
+        # shimmer. Keep a bounded, display-aware stationary card raster.
+        density = _raster_density(self)
         key = (self.width(), self.height(), self.controller.thank_you, density)
         if key != self.raster_key:
             self.raster = QPixmap(max(1, round(self.width() * density)),
@@ -283,6 +343,7 @@ class SpiderSupport(QObject):
             self.running = False
             self._paused = False
             self._last = 0.0
+            self._thread_phase = None
             self.art = resources.own(_SpiderArt(self))
             self.plaque = resources.own(_SpiderPlaque(self))
             self.timer = resources.own(QTimer(self))
@@ -311,15 +372,17 @@ class SpiderSupport(QObject):
         l10n.display(self.plaque, 'setAccessibleName', l10n.tr('Thank you for your support') if thank_you else l10n.tr('Support BonkScanner'))
         self.running = True
         self.elapsed = 0.0
-        self._last = time.monotonic()
+        self._thread_phase = None
         # Corner artwork stays cached inside Logs; these root overlays cover
         # only the pixels occupied by the moving spider and opaque plaque.
         self._render()
         self.plaque._ensure_raster()
+        self.art._ensure_raster()
         self.art.show()
         self.art.raise_()
         self.plaque.raise_()
         self._paused = False
+        self._last = time.monotonic()
         self.timer.start()
         self._application_state_changed(QApplication.instance().applicationState())
 
@@ -335,6 +398,7 @@ class SpiderSupport(QObject):
         self.stop()
         self.disposed = True
         self.art.raster = QPixmap()
+        self.art.leg_frames.clear()
         self.plaque.raster = QPixmap()
         self.resources.close()
 
@@ -346,16 +410,25 @@ class SpiderSupport(QObject):
             self.stop()
             self.finished()
             return
+        if self.elapsed < self.thread_seconds:
+            self.art.prepare_legs()
         self._render()
 
     def _render(self):
         old_y, old_x = self.y, self.x
         w, h = self.host.width(), self.host.height()
-        self.art.setGeometry(max(0, w - 340), 0, min(340, w), h)
+        art_geometry = QRect(max(0, w - 340), 0, min(340, w), h)
+        geometry_changed = self.art.geometry() != art_geometry
+        if geometry_changed:
+            self.art.setGeometry(art_geometry)
         width = min(296, max(100, w - 34))
-        self.plaque.resize(width, 124)
-        self.plaque.close_button.move(width - 33, 8)
-        self.plaque.action.move(width - 118, 66)
+        if self.plaque.width() != width or self.plaque.height() != 124:
+            self.plaque.resize(width, 124)
+        close_pos, action_pos = QPoint(width - 33, 8), QPoint(width - 118, 66)
+        if self.plaque.close_button.pos() != close_pos:
+            self.plaque.close_button.move(close_pos)
+        if self.plaque.action.pos() != action_pos:
+            self.plaque.action.move(action_pos)
         plaque_x = w - 17 - width
         self.x = plaque_x + width / 2
         footer_top = self.footer.mapTo(self.host, QPoint(0, 0)).y()
@@ -367,17 +440,32 @@ class SpiderSupport(QObject):
             exit_u = min(1.0, (self.elapsed - self.settle_seconds - self.read_seconds) / self.exit_seconds)
             self.y += (h + 70 - target) * exit_u ** 3
         plaque_y = self.y + 70
+        old_offset = self.plaque_offset
         self.plaque_offset = plaque_y - math.floor(plaque_y)
-        self.plaque.move(round(plaque_x), math.floor(plaque_y))
-        self.plaque.setVisible(self.running and self.elapsed > self.thread_seconds)
-        if self.elapsed < self.thread_seconds + .05 or old_x != self.x:
+        plaque_pos = QPoint(round(plaque_x), math.floor(plaque_y))
+        if self.plaque.pos() != plaque_pos:
+            self.plaque.move(plaque_pos)
+        visible = self.running and self.elapsed > self.thread_seconds
+        if self.plaque.isHidden() == visible:
+            self.plaque.setVisible(visible)
+        thread_phase = self.elapsed < self.thread_seconds
+        if geometry_changed or old_x != self.x or self._thread_phase is None:
             self.art.update()
+        elif thread_phase or self._thread_phase != thread_phase:
+            # Only the silk strip changes in this phase. Invalidate the
+            # whole art when crossing into the sprite phase, even after a stall.
+            if self._thread_phase != thread_phase:
+                self.art.update()
+            else:
+                self.art.update(QRect(round(self.x - self.art.x() - 12), 0, 24, h))
         else:
-            # The anchored thread is unchanged; update only the moving sprite.
-            top = math.floor(min(old_y, self.y) - 94)
+            # The anchored thread is unchanged; include both sprite positions
+            # and the full reach of the animated claws.
+            top = math.floor(min(old_y, self.y) - 102)
             bottom = math.ceil(max(old_y, self.y) + 92)
             self.art.update(QRect(round(self.x - self.art.x() - 119), top, 238, bottom - top))
-        if old_y != self.y:
+        self._thread_phase = thread_phase
+        if old_offset != self.plaque_offset:
             self.plaque.update()
 
     def _application_state_changed(self, state):
