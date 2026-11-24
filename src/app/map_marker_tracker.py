@@ -485,12 +485,24 @@ class MapMarkerTracker:
                 self._merchant_stocks[object_ptr] = capture
                 self._merchant_created_objects.add(object_ptr)
 
+        map_open = frame.map_open
+        map_read_succeeded = True
+        confirm_full_map_open = getattr(client, "read_full_map_open", None)
+        if map_open and frame.viewport is not None and callable(confirm_full_map_open):
+            # Tab can close the map while the worker reads activities. Validate
+            # visibility after that work, before handing the viewport to Qt.
+            try:
+                map_open = confirm_full_map_open()
+            except MemoryReadError:
+                map_open = False
+                map_read_succeeded = False
+
         self._snapshot = MapMarkerSnapshot(
             map_id=frame.map_id,
-            map_read_succeeded=True,
-            map_open=frame.map_open,
+            map_read_succeeded=map_read_succeeded,
+            map_open=map_open,
             world_size=frame.world_size,
-            viewport=frame.viewport,
+            viewport=frame.viewport if map_open else None,
             markers=tuple(self._markers.values()),
             minimap_projection=(
                 frame.minimap_projection if minimap_enabled else None
