@@ -4,7 +4,6 @@ from __future__ import annotations
 import math
 import ntpath
 import os
-from urllib.parse import urlsplit
 
 from PySide6.QtCore import QSignalBlocker, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
@@ -14,6 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from app import config
+from app.validator import enable_validator, is_loopback_url
 from app.validator_reports import report_available, report_url
 from ui import i18n as l10n
 from ui.validator_reports import ValidatorHistory, ValidatorReportStrip, validator_icon
@@ -44,6 +44,7 @@ class ValidatorTab(QScrollArea):
         self._current_link = ''
         self._copied_link = ''
         self._rendered_diagnostics = None
+        self._detach_module_receipts = None
 
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.NoFrame)
@@ -176,10 +177,7 @@ class ValidatorTab(QScrollArea):
         layout.addWidget(self.url)
         self.local_test = l10n.localized(QCheckBox, l10n.tr('Allow a local test receiver'))
         if env_url:
-            try:
-                allow_loopback = urlsplit(env_url).hostname in ('127.0.0.1', 'localhost', '::1')
-            except ValueError:
-                allow_loopback = False
+            allow_loopback = is_loopback_url(env_url)
         else:
             allow_loopback = isinstance(stored_url, str) and settings.get('allow_loopback_v3') is True
         self.local_test.setChecked(allow_loopback)
@@ -233,17 +231,23 @@ class ValidatorTab(QScrollArea):
             self._show_settings_feedback(l10n.tr('Validator service settings saved.'))
 
     def _enable(self):
-        from infra.scenario_trace import trace
-        trace("validator_enable_requested")
         self.refresh()
         base, allow_loopback = self._endpoint()
-        if self.controller.enable(base, allow_loopback=allow_loopback, protocol_version='3'):
-            trace("validator_enable_accepted")
+        enabled, self._detach_module_receipts = enable_validator(
+            self.controller, base, allow_loopback=allow_loopback, detach_receipts=self._detach_module_receipts,
+        )
+        if enabled:
             self._active_base = base
         self.refresh()
 
+    def _stop_module_receipts(self):
+        if self._detach_module_receipts is not None:
+            self._detach_module_receipts()
+            self._detach_module_receipts = None
+
     def _disable(self):
         self.controller.disable(timeout=0)
+        self._stop_module_receipts()
         self.refresh()
 
     def _report_link_for_action(self):
@@ -271,6 +275,7 @@ class ValidatorTab(QScrollArea):
 
     def stop_polling(self):
         self._timer.stop()
+        self._stop_module_receipts()
 
     def _diagnostics_toggled(self, opened):
         if opened:

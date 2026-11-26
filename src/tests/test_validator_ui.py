@@ -291,6 +291,73 @@ class ValidatorUITests(unittest.TestCase):
             tab._enable()
         self.assertEqual(self.controller.starts, [('', {'allow_loopback': False, 'protocol_version': '3'})])
 
+    def test_continuous_test_requires_an_allowed_loopback_endpoint(self):
+        with patch.dict(os.environ, {'BONKSCANNER_VALIDATOR_URL': 'http://127.0.0.1:18073',
+                                     'BONKSCANNER_VALIDATOR_CONTINUOUS_TEST': '1'}):
+            tab = self.tab()
+            tab._enable()
+            tab.local_test.setChecked(False)
+            tab._enable()
+            tab.local_test.setChecked(True)
+            tab.url.setText('https://validator.example')
+            tab._enable()
+        self.assertEqual(self.controller.starts, [
+            ('http://127.0.0.1:18073', {'allow_loopback': True, 'protocol_version': '3',
+                                       'audit_period': True, 'audit_period_expected_reads': True,
+                                       'audit_period_explorer_read_use': True, 'audit_period_defender_read_use': True,
+                                       'audit_period_wmi_read_use': True, 'continuous_etw': True}),
+            ('http://127.0.0.1:18073', {'allow_loopback': False, 'protocol_version': '3'}),
+            ('https://validator.example', {'allow_loopback': True, 'protocol_version': '3'}),
+        ])
+
+    def test_scanner_module_receipts_attach_only_for_the_opt_in_loopback_mode(self):
+        def receive(*_):
+            pass
+
+        with (
+            patch.object(self.controller, 'note_scanner_module_lookup', receive, create=True),
+            patch.dict(os.environ, {'BONKSCANNER_VALIDATOR_URL': 'http://127.0.0.1:18076',
+                                    'BONKSCANNER_VALIDATOR_CONTINUOUS_TEST': '1',
+                                    'BONKSCANNER_VALIDATOR_SCANNER_MODULE_READ_TEST': '1',
+                                    'BONKSCANNER_VALIDATOR_SCANNER_HANDLE_TEST': '1'}),
+            patch('infra.memory.reader.set_game_module_lookup_receiver') as attach,
+        ):
+            tab = self.tab()
+            tab._enable()
+            self.assertTrue(self.controller.starts[-1][1]['audit_period_scanner_module_read_use'])
+            self.assertTrue(callable(self.controller.starts[-1][1]['scanner_handle_snapshot']))
+            attach.assert_called_once_with(receive)
+            tab._disable()
+            attach.return_value.assert_called_once_with()
+            tab.url.setText('https://validator.example')
+            tab._enable()
+            self.assertNotIn('audit_period_scanner_module_read_use', self.controller.starts[-1][1])
+            self.assertNotIn('scanner_handle_snapshot', self.controller.starts[-1][1])
+            attach.assert_called_once()
+
+    def test_catalogue_read_opt_in_requires_full_local_scanner_route(self):
+        from app.validator import enable_validator
+        env = {'BONKSCANNER_VALIDATOR_CONTINUOUS_TEST': '1',
+               'BONKSCANNER_VALIDATOR_SCANNER_MODULE_READ_TEST': '1',
+               'BONKSCANNER_VALIDATOR_SCANNER_HANDLE_TEST': '1',
+               'BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST': '1'}
+        with patch.object(self.controller, 'note_scanner_module_lookup', lambda *_: None, create=True), \
+                patch('infra.memory.reader.set_game_module_lookup_receiver'), \
+                patch.dict(os.environ, env, clear=True):
+            enable_validator(self.controller, 'http://127.0.0.1:1234', allow_loopback=True)
+            self.assertTrue(self.controller.starts[-1][1]['audit_period_catalogue_read_use'])
+            for flag in env:
+                with patch.dict(os.environ, {flag: '0'}):
+                    enable_validator(self.controller, 'http://127.0.0.1:1234', allow_loopback=True)
+                    self.assertNotIn('audit_period_catalogue_read_use', self.controller.starts[-1][1])
+            enable_validator(self.controller, 'https://example.com', allow_loopback=True)
+            self.assertNotIn('audit_period_catalogue_read_use', self.controller.starts[-1][1])
+            enable_validator(self.controller, 'http://127.0.0.1:1234', allow_loopback=False)
+            self.assertNotIn('audit_period_catalogue_read_use', self.controller.starts[-1][1])
+            with patch.object(self.controller, 'note_scanner_module_lookup', None):
+                enable_validator(self.controller, 'http://127.0.0.1:1234', allow_loopback=True)
+                self.assertNotIn('audit_period_catalogue_read_use', self.controller.starts[-1][1])
+
     def test_report_actions_are_visible_without_diagnostics_after_server_ack(self):
         tab = self.tab()
         tab.url.setText('https://validator.example/base/')

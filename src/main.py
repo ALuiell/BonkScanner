@@ -10,6 +10,11 @@ import sys
 
 # Worker dispatch must precede crash-journal, storage, configuration, restart
 # and GUI imports. A worker never acquires the application's profile lock.
+if __name__ == "__main__" and any(arg in sys.argv[1:] for arg in (
+        "--validator-image-qa", "--validator-image-qa-child")):
+    from infra.validator_image_qa import main as _validator_image_qa_main
+    raise SystemExit(_validator_image_qa_main(sys.argv[1:]))
+
 if __name__ == "__main__" and "--validator-audit-recovery" in sys.argv[1:]:
     if sys.argv[1:2] != ["--validator-audit-recovery"]:
         raise SystemExit(4)

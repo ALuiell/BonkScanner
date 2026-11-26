@@ -59,10 +59,135 @@ class ProcessMemoryTests(unittest.TestCase):
 
         self.assertEqual(reader.module_offset("GameAssembly.dll", 0x1234), 0x10001234)
 
+    def test_handle_diagnostics_identify_first_operations_without_game_data(self) -> None:
+        backend = FakePymem({0x1234: b"\1"})
+        backend.process_handle = 36
+        backend.handle_generation = 7
+
+        def resolve_module(_handle, _name):
+            return types.SimpleNamespace(lpBaseOfDll=0x10000000)
+
+        with (
+            patch.object(memory_reader, "_TRACE_GAME_HANDLES", True),
+            patch.object(memory_reader, "_process_times", return_value=(123456, 0)),
+            patch.object(memory_reader, "perf_counter_ns", side_effect=[10, 11, 20, 21]),
+            patch.object(memory_reader, "trace") as trace,
+        ):
+            reader = ProcessMemory("MegaBonk.exe", _pm=backend, _module_from_name=resolve_module)
+            for _ in range(2):
+                self.assertEqual(reader.module_base_address("GameAssembly.dll"), 0x10000000)
+                self.assertEqual(reader.read_bytes(0x1234, 1), b"\1")
+
+        self.assertEqual(trace.call_args_list, [
+            call("scanner_game_handle_operation", operation="module_lookup", target_pid=4321,
+                 target_creation_filetime="123456", handle=36, handle_generation=7, started_qpc_ns=10, ended_qpc_ns=11),
+            call("scanner_game_handle_operation", operation="memory_read", target_pid=4321,
+                 target_creation_filetime="123456", handle=36, handle_generation=7, started_qpc_ns=20, ended_qpc_ns=21),
+        ])
+
     def test_process_identity_has_a_stable_pid_fallback(self) -> None:
         reader = self.create_reader({})
 
         self.assertEqual(reader.process_identity(), "4321:0")
+
+    def test_named_open_requests_only_query_and_read_without_debug(self) -> None:
+        with (
+            patch.object(memory_reader.pymem.process, "process_from_name", return_value=types.SimpleNamespace(
+                th32ProcessID=4321)) as lookup,
+            patch.object(memory_reader.pymem.process, "open", side_effect=[36, 0]) as open_handle,
+            patch.object(memory_reader.pymem.process, "close_handle") as close_handle,
+        ):
+            backend = memory_reader._ReadOnlyProcess("MegaBonk.exe")
+            backend.close_process()
+            backend.close_process()
+            with self.assertRaises(memory_reader.pymem.exception.CouldNotOpenProcess):
+                memory_reader._ReadOnlyProcess(4321)
+
+        lookup.assert_called_once_with("MegaBonk.exe", exact_match=True)
+        self.assertEqual(open_handle.call_args_list, [call(4321, debug=False, process_access=0x410)] * 2)
+        close_handle.assert_called_once_with(36)
+
+    def test_reopened_numeric_handle_gets_a_new_generation(self) -> None:
+        with (
+            patch.object(memory_reader.pymem.process, "open", return_value=36),
+            patch.object(memory_reader.pymem.process, "close_handle"),
+        ):
+            first = memory_reader._ReadOnlyProcess(4321)
+            generation = first.handle_generation
+            first.close_process()
+            second = memory_reader._ReadOnlyProcess(4321)
+
+        self.assertEqual(second.process_handle, 36)
+        self.assertLess(generation, second.handle_generation)
+
+    def test_snapshot_retires_closed_generation_before_native_close(self) -> None:
+        with (
+            patch.dict(memory_reader._game_handles, clear=True),
+            patch.object(memory_reader, "_TRACK_GAME_HANDLES", True),
+            patch.object(memory_reader, "_process_times", return_value=(123456, 0)),
+            patch.object(memory_reader, "_module_clock_sample", return_value=(100, 1000, 101)),
+            patch.object(memory_reader.pymem.process, "process_from_name", return_value=types.SimpleNamespace(
+                th32ProcessID=4321)),
+            patch.object(memory_reader.pymem.process, "open", return_value=36),
+            patch.object(memory_reader.pymem.process, "close_handle") as close_handle,
+        ):
+            first = memory_reader._open_process("MegaBonk.exe")
+            snapshot = memory_reader.game_read_handle_snapshot
+            self.assertEqual(snapshot(), {"anchor": [100, 1000, 101],
+                                          "handles": [[4321, "123456", 36, first.handle_generation]]})
+            with memory_reader._game_handles_lock:
+                self.assertIsNone(snapshot())
+
+            close_handle.side_effect = lambda _: self.assertEqual(snapshot()["handles"], [])
+            first.close_process()
+            replacement = memory_reader._open_process("MegaBonk.exe")
+            self.assertEqual(snapshot()["handles"], [[4321, "123456", 36, replacement.handle_generation]])
+            self.assertNotEqual(first.handle_generation, replacement.handle_generation)
+            replacement.close_process()
+
+    def test_reads_and_module_queries_hold_the_same_handle_lock(self) -> None:
+        backend = FakePymem({0x1234: b"\1"})
+
+        def resolve_module(_handle, _name):
+            self.assertTrue(reader._handle_lock.locked())
+            return types.SimpleNamespace(lpBaseOfDll=0x10000000)
+
+        native_read = backend.read_bytes
+
+        def read_bytes(address, size):
+            self.assertTrue(reader._handle_lock.locked())
+            return native_read(address, size)
+
+        backend.read_bytes = read_bytes
+        reader = ProcessMemory("MegaBonk.exe", _pm=backend, _module_from_name=resolve_module)
+        self.assertEqual(reader.module_base_address("GameAssembly.dll"), 0x10000000)
+        self.assertEqual(reader.read_bytes(0x1234, 1), b"\1")
+
+    def test_module_lookup_receipt_requires_same_live_handle_lifetime(self) -> None:
+        for after in ((123456, 0), (123457, 0), (123456, 800)):
+            with self.subTest(after=after):
+                backend = FakePymem({})
+                backend.process_handle = 36
+                receiver = Mock()
+                before_anchor, after_anchor = (1, 1001, 2), (7, 1007, 8)
+                detach = memory_reader.set_game_module_lookup_receiver(receiver)
+                try:
+                    with (
+                        patch.object(memory_reader, "_TRACE_GAME_HANDLES", False),
+                        patch.object(memory_reader, "_process_times", side_effect=[(123456, 0), after]),
+                        patch.object(memory_reader, "_module_clock_sample", side_effect=[before_anchor, after_anchor]),
+                        patch.object(memory_reader, "perf_counter_ns", side_effect=[3, 6]),
+                    ):
+                        reader = ProcessMemory("MegaBonk.exe", _pm=backend, _module_from_name=Mock(
+                            return_value=types.SimpleNamespace(lpBaseOfDll=0x10000000)))
+                        self.assertEqual(reader.module_base_address("GameAssembly.dll"), 0x10000000)
+                        self.assertEqual(reader.module_base_address("GameAssembly.dll"), 0x10000000)
+                finally:
+                    detach()
+                if after == (123456, 0):
+                    receiver.assert_called_once_with(4321, "123456", 36, 3, 6, before_anchor, after_anchor)
+                else:
+                    receiver.assert_not_called()
 
     def test_clients_reuse_a_live_target_with_independent_handles(self) -> None:
         first = Mock(process_id=4321)
@@ -70,7 +195,7 @@ class ProcessMemoryTests(unittest.TestCase):
         with (
             patch.dict(memory_reader._known_processes, clear=True),
             patch.object(memory_reader, "_process_times", return_value=(100, 0)),
-            patch.object(memory_reader.pymem, "Pymem", side_effect=[first, second]) as open_process,
+            patch.object(memory_reader, "_ReadOnlyProcess", side_effect=[first, second]) as open_process,
         ):
             with ProcessMemory("MegaBonk.exe") as scan_reader:
                 with ProcessMemory("megabonk.exe") as stats_reader:
@@ -90,7 +215,7 @@ class ProcessMemoryTests(unittest.TestCase):
                 with (
                     patch.dict(memory_reader._known_processes, {"megabonk.exe": (4321, 100)}, clear=True),
                     patch.object(memory_reader, "_process_times", side_effect=[stale_times, (300, 0), (300, 0)]),
-                    patch.object(memory_reader.pymem, "Pymem", side_effect=[stale, replacement, next_reader]) as open_process,
+                    patch.object(memory_reader, "_ReadOnlyProcess", side_effect=[stale, replacement, next_reader]) as open_process,
                 ):
                     with ProcessMemory("MegaBonk.exe"), ProcessMemory("MegaBonk.exe"):
                         stale.close_process.assert_called_once()
@@ -103,7 +228,7 @@ class ProcessMemoryTests(unittest.TestCase):
         ]
         with (
             patch.dict(memory_reader._known_processes, {"megabonk.exe": (4321, 100)}, clear=True),
-            patch.object(memory_reader.pymem, "Pymem", side_effect=failures) as open_process,
+            patch.object(memory_reader, "_ReadOnlyProcess", side_effect=failures) as open_process,
         ):
             with self.assertRaises(ProcessNotFoundError):
                 ProcessMemory("MegaBonk.exe")
@@ -118,7 +243,7 @@ class ProcessMemoryTests(unittest.TestCase):
             patch.dict(memory_reader._known_processes, clear=True),
             patch.object(memory_reader, "monotonic", side_effect=lambda: now),
             patch.object(memory_reader, "_process_times", return_value=(100, 0)),
-            patch.object(memory_reader.pymem, "Pymem", side_effect=[missing, replacement, replacement]) as open_process,
+            patch.object(memory_reader, "_ReadOnlyProcess", side_effect=[missing, replacement, replacement]) as open_process,
         ):
             with self.assertRaises(ProcessNotFoundError):
                 ProcessMemory("MegaBonk.exe")

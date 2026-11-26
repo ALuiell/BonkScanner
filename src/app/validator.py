@@ -1,5 +1,48 @@
 """Optional integration with the independently maintained Validator package."""
 
+import os
+from urllib.parse import urlsplit
+
+from infra.scenario_trace import trace
+
+
+def is_loopback_url(url):
+    try:
+        return urlsplit(url).hostname in ('127.0.0.1', 'localhost', '::1')
+    except ValueError:
+        return False
+
+
+def enable_validator(controller, base, *, allow_loopback, detach_receipts=None):
+    trace('validator_enable_requested')
+    options = {}
+    module_receiver = None
+    if (allow_loopback and is_loopback_url(base)
+            and os.environ.get('BONKSCANNER_VALIDATOR_CONTINUOUS_TEST') == '1'):
+        options.update(audit_period=True, audit_period_expected_reads=True, audit_period_explorer_read_use=True,
+                       audit_period_defender_read_use=True, audit_period_wmi_read_use=True, continuous_etw=True)
+        if os.environ.get('BONKSCANNER_VALIDATOR_SCANNER_MODULE_READ_TEST') == '1':
+            module_receiver = getattr(controller, 'note_scanner_module_lookup', None)
+            if callable(module_receiver):
+                options['audit_period_scanner_module_read_use'] = True
+        if (options.get('audit_period_scanner_module_read_use')
+                and os.environ.get('BONKSCANNER_VALIDATOR_SCANNER_HANDLE_TEST') == '1'):
+            from infra.memory.reader import game_read_handle_snapshot
+            options['scanner_handle_snapshot'] = game_read_handle_snapshot
+            if os.environ.get('BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST') == '1':
+                options['audit_period_catalogue_read_use'] = True
+    if not controller.enable(base, allow_loopback=allow_loopback, protocol_version='3', **options):
+        return False, detach_receipts
+
+    if detach_receipts is not None:
+        detach_receipts()
+    detach_receipts = None
+    if 'audit_period_scanner_module_read_use' in options:
+        from infra.memory.reader import set_game_module_lookup_receiver
+        detach_receipts = set_game_module_lookup_receiver(module_receiver)
+    trace('validator_enable_accepted')
+    return True, detach_receipts
+
 
 def create_validator_controller():
     try:
