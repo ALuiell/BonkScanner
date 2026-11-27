@@ -3,22 +3,49 @@ from __future__ import annotations
 
 from collections import deque
 from concurrent.futures import Future
-from dataclasses import asdict, dataclass, replace
-from datetime import datetime, timezone
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
+import json
 import logging
-from math import isfinite
+from math import ceil, isfinite
 import threading
 import time
 from typing import NamedTuple
 from urllib.parse import quote, urlsplit
+from uuid import UUID
+
+from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
 from app import config
 from app.active_recording_feed import RECORDING
 from infra.vod_storage import format_recording_kill_count
 
 HISTORY_KEY = 'LIVE_VALIDATOR_REPORTS'
+HISTORY_RESULTS_KEY = 'LIVE_VALIDATOR_REPORT_RESULTS'
 HISTORY_LIMIT = 100
 MIN_HISTORY_OBSERVATION_MS = 15_000
+REPORT_REFRESH_DELAYS = (0, 2, 5, 10, 20)
+REPORT_LOOKUP_TIMEOUT = 2.0
+# Presentation freshness only: no polling or change to server retention.
+REPORT_CONFIRMATION_WINDOW = 300.0
+REPORT_RETENTION_DAYS = 90
+MAX_REPORT_RESPONSE = 128 * 1024
+ASSESSMENTS = ('no_findings', 'findings', 'inconclusive')
+LEGACY_PINS = tuple(map(str, range(1, 19)))
+QUALITY_CHANNELS = ('etw', 'security4663', 'census', 'environment', 'files', 'boundaries')
+QUALITY_LEVELS = ('full', 'minor_gaps', 'limited', 'critical', 'unavailable', 'unknown')
+ACTIVITY_CHANNELS = ('processAccess', 'environment', 'fileIntegrity')
+LEGACY_ACTIVITY_STATES = ('finding', 'no_findings', 'use_observed', 'review')
+ACTIVITY_STATES = (*LEGACY_ACTIVITY_STATES, 'unknown', 'pending')
+LEGACY_FIELDS = ('url', 'started', 'status', 'partial', 'recording_ids', 'name', 'kills', 'short_attempt')
+LEGACY_STATUSES = ('finished', 'interrupted', 'failed', 'expired', 'finish_unconfirmed')
+ROLLBACK_STATUSES = {
+    'report_ready': 'finished',
+    'report_pending': 'finish_unconfirmed',
+    'report_unconfirmed': 'finish_unconfirmed',
+    'report_unavailable': 'failed',
+}
 
 
 @dataclass(frozen=True)
@@ -31,6 +58,12 @@ class ValidatorReport:
     name: str | None = None
     kills: int | None = None
     short_attempt: bool | None = None
+    assessment: str | None = None
+    sensor_quality: tuple[tuple[str, str], ...] = ()
+    activity: tuple[tuple[str, str], ...] = ()
+    observation_sufficient: bool | None = None
+    assessment_version: str | None = None
+    result: dict | None = None
 
     @property
     def hidden_by_default(self) -> bool:
@@ -48,6 +81,27 @@ class _RecordingSample(NamedTuple):
     game_time_seconds: float | None
 
 
+class _LookupFuture(Future):
+    """Record completion before publishing the result to the refresh loop."""
+
+    completed_at = None
+
+    def complete(self, result, *, received_at=None):
+        self.completed_at = time.monotonic() if received_at is None else received_at
+        self.set_result(result)
+
+
+class _PendingLookup(NamedTuple):
+    url: str
+    job: Future
+    base: str
+    started: str
+    status: str
+    accepted_at: datetime | None
+    deadline: float
+    transport: _HttpReportLookup | None
+
+
 def report_url(base: str, session_id: str | None, protocol_version='2') -> str:
     if not base or not session_id:
         return ''
@@ -62,9 +116,397 @@ def report_available(run) -> bool:
     return bool(run.get('session_id')) and run.get('local_report_available') is not False
 
 
-def _read_report(value) -> ValidatorReport | None:
+def run_display_status(run, *, observing=False):
+    status = run.get('status', 'enrolling')
+    reason = run.get('finish_reason')
+    if status == 'finished':
+        if run.get('protocol_version') != '3':
+            return 'finished' if reason in (None, 'run_ended') else 'interrupted'
+        if run.get('finish_acknowledged') is False:
+            return 'finish_unconfirmed'
+        if run.get('confirmed_run_end_ms') is None or reason not in (None, 'run_ended'):
+            return 'interrupted'
+        return 'report_pending' if report_available(run) else 'report_unavailable'
+    if run.get('finish_requested') and status in ('active', 'enrolling', 'retrying', 'finish_pending'):
+        return 'finish_pending'
+    return 'active' if status == 'enrolling' and observing and run.get('protocol_version') == '3' else status
+
+
+def _timestamp(value):
+    if not isinstance(value, str) or 'T' not in value:
+        return None
     try:
-        report = ValidatorReport(**value)
+        stamp = datetime.fromisoformat(value)
+        return stamp if stamp.tzinfo is not None else None
+    except (OverflowError, ValueError):
+        return None
+
+
+def _terminal_status(state, reason, finished, updated, *, projection=False):
+    if finished is None or updated is None or not isinstance(reason, str) or not reason:
+        return None
+    if state == 'completed' and reason == 'run_ended' and finished <= updated:
+        return 'report_ready'
+    if state == 'interrupted' or (projection and state == 'completed' and reason != 'run_ended'
+                                 and finished <= updated):
+        return 'expired' if reason == 'inactivity_timeout' else 'interrupted'
+    return None
+
+
+def _quality_levels(quality):
+    return tuple((name, value['level']) for name in QUALITY_CHANNELS
+                 if isinstance(quality, dict) and isinstance(value := quality.get(name), dict)
+                 and value.get('level') in QUALITY_LEVELS)
+
+
+def _string_list(value):
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _exact_dict(value, keys):
+    return isinstance(value, dict) and set(value) == set(keys.split())
+
+
+def _count(value, *, nullable=False):
+    return (nullable and value is None) or type(value) is int and 0 <= value <= (1 << 53) - 1
+
+
+def _codes(value, *, maximum=32):
+    return (isinstance(value, list) and len(value) <= maximum
+            and all(isinstance(item, str) and 0 < len(item) <= 160
+                    and item.isascii() and all(c.islower() or c.isdigit() or c in '_:' for c in item)
+                    for item in value) and len(set(value)) == len(value))
+
+
+def _valid_projection_details(projection):
+    # Validate the versioned allowlisted structure before storing it in the
+    # local sidecar. No additional dependency or recomputed verdict.
+    if not _exact_dict(projection, 'projectionVersion sessionId assessmentVersion sessionState lifecycle closedReason finishedAt updatedAt observation activity imageLoad eligibility'):
+        return False
+    observation, activity = projection['observation'], projection['activity']
+    image, eligibility = projection['imageLoad'], projection['eligibility']
+    if not (_exact_dict(observation, 'sufficient reasons channels')
+            and _exact_dict(activity, 'status attribution channels requestedRights grantedRights exercisedRights security findings')
+            and _exact_dict(eligibility, 'status assessmentStatus reasons quality')
+            and _exact_dict(image, 'status negotiated routeStatus observedThroughMs confirmedRunEndMs terminalUncertaintyMs loaded unloaded retainedModuleGroups positiveEvidence loss')
+            and _codes(observation['reasons']) and _codes(eligibility['reasons']) and _codes(activity['findings'])):
+        return False
+    quality = observation['channels']
+    if not isinstance(quality, dict) or set(quality) != set(QUALITY_CHANNELS):
+        return False
+    for name, item in quality.items():
+        keys = 'level reason' + (' observationPercent longestGapMs gapCount eventsLost buffersLost recordsDropped' if name == 'etw' else '')
+        if (not _exact_dict(item, keys) or item['level'] not in ('full', 'minor_gaps', 'limited', 'critical')
+                or not isinstance(item['reason'], str) or not 0 < len(item['reason']) <= 128):
+            return False
+        if name == 'etw':
+            percent = item['observationPercent']
+            if (percent is not None and (type(percent) not in (int, float) or not isfinite(percent) or not 0 <= percent <= 100)
+                    or not _count(item['longestGapMs'], nullable=True)
+                    or not all(_count(item[key]) for key in ('gapCount', 'eventsLost', 'buffersLost', 'recordsDropped'))):
+                return False
+    rights = {'read_memory', 'write_memory', 'operate_memory', 'create_thread'}
+    for key in ('requestedRights', 'grantedRights', 'exercisedRights'):
+        values = activity[key]
+        allowed = {'read_memory', 'write_memory'} if key == 'exercisedRights' else rights
+        if not _codes(values, maximum=len(allowed)) or not set(values) <= allowed:
+            return False
+    security = activity['security']
+    if security is not None:
+        if not _exact_dict(security, 'readThrough reads writes moduleReads carriedUnknown sharedPrevious detailOmitted issues claimsConsistent verifiedExpected residualScope unresolvedCurrentReads unresolvedCarriedReads'):
+            return False
+        if (security['readThrough'] not in ('exhausted', 'row_budget', 'time_budget', 'failed', 'unknown')
+                or not all(_count(security[key], nullable=True) for key in ('reads', 'writes', 'moduleReads', 'carriedUnknown', 'sharedPrevious', 'detailOmitted', 'unresolvedCurrentReads', 'unresolvedCarriedReads'))
+                or type(security['claimsConsistent']) is not bool
+                or security['residualScope'] not in ('none', 'unknown')
+                or not _codes(security['issues'])):
+            return False
+        scopes = security['verifiedExpected']
+        if not isinstance(scopes, list) or len(scopes) > 5:
+            return False
+        seen = set()
+        for row in scopes:
+            if (not _exact_dict(row, 'scope currentReads carriedReads')
+                    or row['scope'] not in ('observer_module', 'approved_pre_run', 'approved_windows', 'scanner_module', 'scanner_handle')
+                    or row['scope'] in seen or not _count(row['currentReads']) or not _count(row['carriedReads'])):
+                return False
+            seen.add(row['scope'])
+        if security['residualScope'] == 'unknown' and (security['unresolvedCurrentReads'] is not None or security['unresolvedCarriedReads'] is not None):
+            return False
+    if (image['status'] not in ('observed', 'partial', 'unavailable', 'unknown')
+            or image['routeStatus'] != ('unknown' if image['status'] == 'unknown' else 'reported_' + image['status'])
+            or type(image['negotiated']) is not bool
+            or (image['positiveEvidence'] is not None and type(image['positiveEvidence']) is not bool)
+            or not all(_count(image[key], nullable=True) for key in ('observedThroughMs', 'confirmedRunEndMs', 'terminalUncertaintyMs', 'loaded', 'unloaded', 'retainedModuleGroups'))
+            or not _exact_dict(image['loss'], 'modulesOmitted dropped decodeErrors unassigned')
+            or not all(_count(value, nullable=True) for value in image['loss'].values())):
+        return False
+    return True
+
+
+def _projection_result(projection, session_id):
+    if (not _valid_projection_details(projection) or projection.get('projectionVersion') != '1'
+            or projection.get('sessionId') != session_id or projection.get('assessmentVersion') != '19'):
+        return None
+    state, reason = projection.get('sessionState'), projection.get('closedReason')
+    status = _terminal_status(state, reason, _timestamp(projection.get('finishedAt')),
+                              _timestamp(projection.get('updatedAt')), projection=True)
+    if status is None or projection.get('lifecycle') != ('report_ready' if status == 'report_ready' else 'interrupted'):
+        return None
+    observation = projection.get('observation')
+    activity = projection.get('activity')
+    eligibility = projection.get('eligibility')
+    image = projection.get('imageLoad')
+    if (not all(isinstance(row, dict) for row in (observation, activity, eligibility, image))
+            or image.get('status') not in ('observed', 'partial', 'unavailable', 'unknown')):
+        return None
+    sufficient = observation.get('sufficient')
+    quality = observation.get('channels')
+    levels = _quality_levels(quality)
+    if ('sufficient' not in observation or (sufficient is not None and type(sufficient) is not bool)
+            or len(levels) != len(QUALITY_CHANNELS) or set(quality) != set(QUALITY_CHANNELS)
+            or not _string_list(observation.get('reasons'))
+            or any('reason' in row and not isinstance(row['reason'], str) for row in quality.values())):
+        return None
+    activity_status, attribution = activity.get('status'), activity.get('attribution')
+    channels = activity.get('channels')
+    security = activity.get('security')
+    if (activity_status not in ('pending', 'no_findings', 'review', 'findings', 'unknown')
+            or attribution not in ('not_assessed', 'resolved', 'review', 'unknown')
+            or not isinstance(channels, dict) or set(channels) != set(ACTIVITY_CHANNELS)
+            or any(value not in ACTIVITY_STATES for value in channels.values())
+            or not all(_string_list(activity.get(name))
+                       for name in ('requestedRights', 'grantedRights', 'exercisedRights', 'findings'))
+            or 'security' not in activity or (security is not None and not isinstance(security, dict))):
+        return None
+    material_activity = activity['findings'] or any(value in ('finding', 'review') for value in channels.values())
+    if activity_status == 'no_findings' and (material_activity or attribution == 'review'):
+        return None
+    decision, outcome, grade = (eligibility.get(key) for key in ('status', 'assessmentStatus', 'quality'))
+    if (not {'assessmentStatus', 'quality'} <= eligibility.keys() or outcome not in (None, *ASSESSMENTS)
+            or grade not in (None, 'full', 'qualified') or not _string_list(eligibility.get('reasons'))
+            or (status == 'report_ready' and (type(sufficient) is not bool or outcome is None
+                                            or decision not in ('favorable', 'not_favorable')))
+            or (status != 'report_ready' and decision not in ('pending', 'not_favorable'))
+            or (decision == 'pending' and (outcome is not None or grade is not None))
+            or (decision == 'favorable' and (outcome != 'no_findings' or sufficient is not True
+                                             or grade not in ('full', 'qualified')
+                                             or activity_status != 'no_findings'
+                                             or attribution != 'resolved'
+                                             or observation['reasons'] or eligibility['reasons']
+                                             or any(level not in (('full', 'minor_gaps') if name in ('etw', 'census')
+                                                                  else ('full',)) for name, level in levels)
+                                             or 'write_memory' in activity['exercisedRights']
+                                             or channels['environment'] != 'no_findings'
+                                             or channels['fileIntegrity'] != 'no_findings'
+                                             or channels['processAccess'] != (
+                                                 'use_observed' if activity['exercisedRights'] else 'no_findings')
+                                             or security is None or security['residualScope'] != 'none'
+                                             or not security['claimsConsistent'] or security['writes'] != 0
+                                             or security['sharedPrevious'] != 0
+                                             or security['readThrough'] != 'exhausted'
+                                             or security['detailOmitted'] != 0
+                                             or security['unresolvedCurrentReads'] != 0
+                                             or security['unresolvedCarriedReads'] != 0
+                                             or security['reads'] is None or security['carriedUnknown'] is None
+                                             or bool(security['reads']) != ('read_memory' in activity['exercisedRights'])
+                                             or sum(row['currentReads'] for row in security['verifiedExpected']) != security['reads']
+                                             or sum(row['carriedReads'] for row in security['verifiedExpected']) != security['carriedUnknown']))):
+        return None
+    return {
+        'status': status, 'assessment': outcome, 'assessment_version': '19',
+        'sensor_quality': levels, 'activity': tuple((name, channels[name]) for name in ACTIVITY_CHANNELS),
+        'observation_sufficient': sufficient, 'result': projection,
+    }
+
+
+def _report_result(summary, session_id, projection=None):
+    if not isinstance(summary, dict) or summary.get('sessionId') != session_id:
+        return None
+    state, reason = summary.get('sessionState'), summary.get('closedReason')
+    created, updated, finished = (_timestamp(summary.get(key)) for key in ('createdAt', 'updatedAt', 'finishedAt'))
+    rules = summary.get('rules')
+    pin = rules.get('assessmentVersion') if isinstance(rules, dict) else None
+    status = _terminal_status(state, reason, finished, updated, projection=pin == '19')
+    if status is None or created is None or min(updated, finished) < created:
+        return None
+    assessment = summary.get('assessment')
+    outcome = assessment.get('status') if isinstance(assessment, dict) else None
+    if pin == '19':
+        result = _projection_result(projection, session_id)
+        if (result is None or projection['sessionState'] != state or projection['closedReason'] != reason
+                or _timestamp(projection['finishedAt']) != finished or _timestamp(projection['updatedAt']) != updated
+                or projection['observation']['channels'] != summary.get('sensorQuality')
+                or (result['assessment'] is not None and result['assessment'] != outcome)):
+            return None
+        if projection['eligibility']['status'] == 'favorable':
+            grade = assessment.get('quality')
+            if grade is not None and grade != projection['eligibility']['quality']:
+                return None
+            if assessment.get('reasons'):
+                return None
+            rows = summary.get('channelAssessments')
+            if isinstance(rows, dict) and any(isinstance(row, dict) and row.get('status') == 'finding'
+                                              for row in rows.values()):
+                return None
+        return result
+    if pin not in LEGACY_PINS or projection is not None:
+        return None
+    if status != 'report_ready':
+        return {'status': status}
+    if outcome not in ASSESSMENTS:
+        return None
+    channels = summary.get('channelAssessments')
+    channels = channels if isinstance(channels, dict) else {}
+    activity = []
+    for name in ACTIVITY_CHANNELS:
+        value = channels.get(name)
+        if not isinstance(value, dict):
+            continue
+        status = value.get('status')
+        usage = value.get('usageEvidence')
+        if status != 'finding' and isinstance(usage, dict) and isinstance(usage.get('rights'), list) and usage['rights']:
+            status = 'use_observed'
+        if status in LEGACY_ACTIVITY_STATES:
+            activity.append((name, status))
+    return {
+        'status': 'report_ready', 'assessment': outcome, 'assessment_version': pin,
+        'sensor_quality': _quality_levels(summary.get('sensorQuality')),
+        'activity': tuple(activity),
+    }
+
+
+def _result_endpoints(url):
+    try:
+        endpoint = urlsplit(url)
+        port = endpoint.port
+    except ValueError:
+        return None
+    host = endpoint.hostname
+    if (endpoint.scheme not in ('http', 'https') or not host or endpoint.username is not None
+            or endpoint.password is not None or endpoint.query or endpoint.fragment
+            or (endpoint.scheme == 'http' and host not in ('localhost', '127.0.0.1', '::1'))):
+        return None
+    prefix, separator, session = endpoint.path.rpartition('/reports/')
+    if not separator or _session_uuid(session) is None:
+        return None
+    path = f'{prefix}/v3/sessions/{session}'
+    legacy = QUrl.fromEncoded(endpoint._replace(path=path).geturl().encode(), QUrl.StrictMode)
+    if not legacy.isValid() or legacy.host().lower() != host or legacy.port() != (port if port is not None else -1):
+        return None
+    if host == 'localhost' and endpoint.scheme == 'http':
+        legacy.setHost('127.0.0.1')
+    versioned = QUrl.fromEncoded(bytes(legacy.toEncoded()) + b'/result-v1', QUrl.StrictMode)
+    return session, versioned, legacy
+
+
+class _HttpReportLookup:
+    """One cancellable lookup with a shared deadline across both GETs."""
+
+    def __init__(self, network, url, deadline):
+        self.job = _LookupFuture()
+        self._network = network
+        self._deadline = deadline
+        self._reply = None
+        self._timer = QTimer(network)
+        self._timer.setSingleShot(True)
+        self._timer.setTimerType(Qt.PreciseTimer)
+        self._timer.timeout.connect(self.cancel)
+        endpoints = _result_endpoints(url)
+        if endpoints is None:
+            self.cancel()
+            return
+        self._session, versioned, self._legacy = endpoints
+        self._timer.start(max(0, ceil((deadline - time.monotonic()) * 1000)))
+        self._start(versioned)
+
+    def _start(self, url):
+        if time.monotonic() >= self._deadline:
+            self.cancel()
+            return
+        request = QNetworkRequest(url)
+        attr = QNetworkRequest.Attribute
+        request.setAttribute(attr.RedirectPolicyAttribute, QNetworkRequest.RedirectPolicy.ManualRedirectPolicy.value)
+        manual = QNetworkRequest.LoadControl.Manual.value
+        request.setAttribute(attr.AuthenticationReuseAttribute, manual)
+        request.setAttribute(attr.CookieLoadControlAttribute, manual)
+        request.setAttribute(attr.CookieSaveControlAttribute, manual)
+        request.setRawHeader(b'Accept', b'application/json')
+        reply = self._reply = self._network.get(request)
+        reply.setReadBufferSize(MAX_REPORT_RESPONSE + 1)
+        reply.readyRead.connect(self._check_size)
+        reply.finished.connect(self._finished)
+
+    def _check_size(self):
+        if self._reply is not None and self._reply.bytesAvailable() > MAX_REPORT_RESPONSE:
+            self.cancel()
+
+    def _finished(self):
+        received_at = time.monotonic()
+        reply, self._reply = self._reply, None
+        if reply is None:
+            return
+        reply.deleteLater()
+        if time.monotonic() >= self._deadline or reply.bytesAvailable() > MAX_REPORT_RESPONSE:
+            self.cancel()
+            return
+        status = reply.attribute(QNetworkRequest.HttpStatusCodeAttribute)
+        error = reply.error()
+        if status == 404 and error == QNetworkReply.ContentNotFoundError:
+            if self._legacy is not None:
+                legacy, self._legacy = self._legacy, None
+                self._start(legacy)
+            else:
+                self._complete('missing')
+            return
+        result = None
+        content_type = bytes(reply.rawHeader('Content-Type')).partition(b';')[0].strip().lower()
+        if status == 200 and error == QNetworkReply.NoError and content_type == b'application/json':
+            try:
+                payload = json.loads(bytes(reply.readAll()))
+                versioned = self._legacy is not None
+                if isinstance(payload, dict) and (not versioned or 'result' in payload):
+                    result = _report_result(payload.get('summary'), self._session,
+                                            payload.get('result') if versioned else None)
+            except (ValueError, RecursionError):
+                pass
+        self._complete(result, received_at=received_at)
+
+    def _complete(self, result, *, received_at=None):
+        self._timer.stop()
+        self._timer.deleteLater()
+        self.job.complete(result if time.monotonic() < self._deadline else None,
+                          received_at=received_at)
+
+    def cancel(self):
+        if self.job.done():
+            return
+        reply, self._reply = self._reply, None
+        self._complete(None)
+        if reply is not None:
+            reply.abort()
+            reply.deleteLater()
+
+
+def _session_uuid(value):
+    try:
+        return value if str(UUID(value)) == value else None
+    except (AttributeError, ValueError):
+        return None
+
+
+def _saved_pairs(values, keys, choices):
+    if not isinstance(values, (list, tuple)):
+        return ()
+    return tuple((pair[0], pair[1]) for pair in values if isinstance(pair, (list, tuple))
+                 and len(pair) == 2 and pair[0] in keys and pair[1] in choices)
+
+
+def _read_report(value) -> ValidatorReport | None:
+    if not isinstance(value, dict):
+        return None
+    try:
+        report = ValidatorReport(**{key: value[key] for key in LEGACY_FIELDS if key in value})
         url = urlsplit(report.url)
         if (
             url.scheme not in ('https', 'http') or not url.hostname
@@ -82,10 +524,70 @@ def _read_report(value) -> ValidatorReport | None:
             return None
     except (TypeError, AttributeError, ValueError):
         return None
-    if report.status not in ('finished', 'interrupted', 'failed', 'expired', 'finish_unconfirmed'):
-        report = replace(report, status='finish_unconfirmed')
+    status = report.status
+    if status == 'report_ready':
+        # Transitional rows never saved a validated pin/projection. Verify
+        # them again through the selected receiver before restoring details.
+        status = 'report_pending' if '/reports/' in url.path else 'finish_unconfirmed'
+    elif status not in (*LEGACY_STATUSES, *ROLLBACK_STATUSES):
+        status = 'finish_unconfirmed'
     short_attempt = report.short_attempt if type(report.short_attempt) is bool else None
-    return replace(report, recording_ids=tuple(report.recording_ids), short_attempt=short_attempt)
+    return replace(report, status=status, partial=report.partial is True,
+                   recording_ids=tuple(report.recording_ids), short_attempt=short_attempt)
+
+
+def _attach_result(report, entry):
+    if (not isinstance(entry, dict) or entry.get('started') != report.started
+            or entry.get('legacyStatus') != report.status or '/reports/' not in urlsplit(report.url).path):
+        return report
+    status = entry.get('status')
+    if not isinstance(status, str) or ROLLBACK_STATUSES.get(status, status) != report.status:
+        return report
+    projection = entry.get('result')
+    if projection is not None:
+        session = _session_uuid(urlsplit(report.url).path.rsplit('/', 1)[-1])
+        parsed = _projection_result(projection, session) if session else None
+        if parsed and parsed['status'] == status:
+            if status == 'report_ready':
+                parsed['status'] = 'report_saved'
+            return replace(report, **parsed)
+        return report
+    if status == 'report_ready':
+        pin = entry.get('assessmentVersion')
+        outcome = entry.get('assessment')
+        if pin in LEGACY_PINS and outcome in ASSESSMENTS:
+            return replace(report, status='report_saved', assessment=outcome, assessment_version=pin,
+                           sensor_quality=_saved_pairs(entry.get('sensorQuality'), QUALITY_CHANNELS, QUALITY_LEVELS),
+                           activity=_saved_pairs(entry.get('activity'), ACTIVITY_CHANNELS, LEGACY_ACTIVITY_STATES))
+    if status in ('report_pending', 'report_unavailable', 'report_unconfirmed'):
+        return replace(report, status=status)
+    return report
+
+
+def _serialize_reports(reports):
+    history, results = [], {}
+    for report in reports:
+        # Preserve the existing sidecar format and its original server lifecycle.
+        status = 'report_ready' if report.status == 'report_saved' else report.status
+        entry = {key: getattr(report, key) for key in LEGACY_FIELDS}
+        entry['status'] = ROLLBACK_STATUSES.get(status, status)
+        history.append(entry)
+        if status == entry['status'] and report.result is None:
+            continue
+        metadata = {'started': report.started, 'legacyStatus': entry['status'], 'status': status}
+        if report.result is not None:
+            metadata['result'] = report.result
+        elif status == 'report_ready':
+            metadata.update(assessmentVersion=report.assessment_version, assessment=report.assessment,
+                            sensorQuality=[list(pair) for pair in report.sensor_quality],
+                            activity=[list(pair) for pair in report.activity])
+        results[report.url] = metadata
+    return history, {'version': 1, 'entries': results} if results else None
+
+
+def _clear_result(report):
+    return replace(report, assessment=None, sensor_quality=(), activity=(), observation_sufficient=None,
+                   assessment_version=None, result=None)
 
 
 def _process_identity(client):
@@ -128,23 +630,42 @@ def _matches_recording(samples, snapshot) -> bool:
 class ValidatorReports:
     """Keeps report links and display metadata. Transport and write keys stay in RAM."""
 
-    def __init__(self, *, save_in_background=False):
+    def __init__(self, *, save_in_background=False, fetch_report=None):
         raw = config.user_config.get(HISTORY_KEY, [])
-        saved = [_read_report(value) for value in raw[:HISTORY_LIMIT]] if isinstance(raw, list) else []
-        self._reports = {report.url: report for report in saved if report is not None}
-        self._saved = tuple(self._reports.values())
+        sidecar = config.user_config.get(HISTORY_RESULTS_KEY)
+        entries = sidecar.get('entries') if isinstance(sidecar, dict) and type(sidecar.get('version')) is int and sidecar['version'] == 1 else None
+        rows = raw[:HISTORY_LIMIT] if isinstance(raw, list) else []
+        saved = {}
+        for value in rows:
+            report = _read_report(value)
+            if report is not None:
+                if isinstance(entries, dict):
+                    report = _attach_result(report, entries.get(report.url))
+                saved[report.url] = report
+        self._reports = saved
+        baseline = tuple(saved.values())
+        _, clean_sidecar = _serialize_reports(baseline)
+        transitional = any(isinstance(value, dict) and set(value) - set(LEGACY_FIELDS) for value in rows)
+        self._saved = baseline if not transitional and sidecar == clean_sidecar else None
         self._run_reports = {}
         self._pending_recordings = deque(maxlen=32)
         self._recording_runs = {}
         self._recording_details = {}
         self._active_id = None
         self._active_report = None
+        self._last_run_report = None
         self._last_url = ''
         self._base = ''
         self._enabled = False
         self._last_save_attempt = float('-inf')
         self._save_in_background = save_in_background
         self._saving = None
+        self._fetch_report = fetch_report
+        self._fetch_slot = threading.Lock() if fetch_report is not None else None
+        self._network = None
+        self._lookup = None
+        self._lookup_retries = {}
+        self._confirmed_until = {}
         self.save_failed = False
 
     def observe_recording(self, state, stats_client, game_client):
@@ -181,17 +702,25 @@ class ValidatorReports:
         base = self._base
         runs = (snapshot.get('delivery') or {}).get('runs', {})
         self._enabled = snapshot.get('enabled', False)
+        # Do not keep presenting a previously fetched result as currently
+        # available forever, even if the application stays open.
+        self._reports = {url: self._present_report(report) for url, report in self._reports.items()}
         self._active_id = snapshot.get('active_run_id')
         self._match_recordings(runs)
         self._run_reports = {}
+        self._last_run_report = None
+        acknowledged = {}
         for run_id, run in runs.items():
             version = run.get('protocol_version', '2')
             previous_url = report_url(base, run.get('previous_session_id'), version)
             if previous_url in self._reports:
                 self._reports[previous_url] = replace(
-                    self._reports[previous_url], status='interrupted', partial=True,
+                    _clear_result(self._reports[previous_url]), status='interrupted', partial=True,
                 )
+            status = run_display_status(run, observing=snapshot.get('state') == 'observing')
             if not report_available(run):
+                if version == '3' and (run_id == self._active_id or (not self._active_id and run.get('finish_requested'))):
+                    self._last_run_report = ValidatorReport('', run.get('started_at') or '', status)
                 continue
             url = report_url(base, run.get('session_id'), version)
             if not url:
@@ -200,46 +729,41 @@ class ValidatorReports:
             if report is None:
                 report = ValidatorReport(url, run.get('started_at') or datetime.now(timezone.utc).isoformat(), 'active')
                 self._reports = {url: report, **self._reports}
-            status = run['status']
             reason = run.get('finish_reason')
-            if status == 'finished' and (
-                (version == '3' and run.get('confirmed_run_end_ms') is None)
-                or (version != '3' and reason not in (None, 'run_ended'))
+            if status == 'report_pending' and report.status in (
+                'report_ready', 'report_saved', 'report_unavailable', 'report_unconfirmed', 'interrupted', 'expired',
             ):
-                status = 'interrupted'
-            elif run.get('finish_requested') and status in ('active', 'enrolling', 'retrying'):
-                status = 'finish_pending'
+                status = report.status
+            if version == '3' and run.get('finish_acknowledged') is True:
+                acknowledged[url] = _timestamp(run.get('last_ack'))
+                if status == 'interrupted' and report.status == 'expired':
+                    status = 'expired'
             short_attempt = report.short_attempt
             observed_ms = run.get('observed_ms')
             if run.get('local_report_available') is True or reason == 'run_ended' or status in ('finished', 'failed', 'expired'):
                 short_attempt = False
             elif type(observed_ms) is int and observed_ms >= 0:
                 short_attempt = observed_ms < MIN_HISTORY_OBSERVATION_MS
-            report = replace(report, status=status, partial=bool(run.get('partial')), short_attempt=short_attempt)
+            if status != report.status:
+                report = _clear_result(report)
+            report = replace(report, status=status, short_attempt=short_attempt,
+                             partial=bool(run.get('partial')) if version != '3' or status == 'interrupted' else False)
             self._reports[url] = report
             self._run_reports[run_id] = url
+            if not self._active_id and version == '3':
+                self._last_run_report = None
 
         self._apply_recording_details(runs)
-        self._active_report = self._reports.get(self._run_reports.get(self._active_id))
-        active = runs.get(self._active_id, {})
-        if self._active_id and self._active_report is None and active.get('protocol_version') == '3':
-            # Display observation immediately, but never save or expose a link
-            # until the server has acknowledged durable report availability.
-            status = active.get('status', 'enrolling')
-            if status == 'enrolling' and snapshot.get('state') == 'observing':
-                status = 'active'
-            if active.get('finish_requested') and status in ('active', 'enrolling', 'retrying'):
-                status = 'finish_pending'
-            self._active_report = ValidatorReport(
-                '', active.get('started_at') or datetime.now(timezone.utc).isoformat(),
-                status, partial=bool(active.get('partial')),
-            )
         # Sessions from the same run can share a start time. Prefer the newer
         # report on ties, including after a history reload.
         ordered = sorted(self._reports.values(), key=lambda item: item.started, reverse=True)
         prioritized = sorted(ordered, key=lambda item: item.hidden_by_default)
         retained = {report.url for report in prioritized[:HISTORY_LIMIT]}
         self._reports = {report.url: report for report in ordered if report.url in retained}
+        self._confirmed_until = {url: deadline for url, deadline in self._confirmed_until.items()
+                                 if url in retained and self._reports[url].status == 'report_ready'}
+        self._refresh_results(start=persist, acknowledged=acknowledged)
+        self._active_report = self._reports.get(self._run_reports.get(self._active_id))
         last = self._reports.get(self._last_url)
         if last is None or last.hidden_by_default:
             self._last_url = ''
@@ -252,6 +776,106 @@ class ValidatorReports:
                 self._last_url = url
         if persist:
             self.save(force=force)
+
+    def _refresh_results(self, *, start, acknowledged):
+        now = time.monotonic()
+        pending = {
+            url: report for url, report in self._reports.items()
+            if report.status == 'report_pending'
+            or (report.status == 'interrupted' and url in acknowledged and report.result is None)
+        }
+        if self._lookup is not None:
+            lookup = self._lookup
+            url, job, base, started, expected_status, accepted_at, deadline, _ = lookup
+            report = pending.get(url)
+            if (base != self._base or report is None or report.started != started
+                    or report.status != expected_status or acknowledged.get(url, accepted_at) != accepted_at):
+                self._cancel_lookup()
+                self._lookup_retries.pop(url, None)
+            else:
+                if not job.done() and now < deadline:
+                    return
+                result = job.result() if job.done() else None
+                self._cancel_lookup()
+                if isinstance(result, dict):
+                    projection = result.get('result')
+                    if ((expected_status == 'interrupted' and result.get('status') not in ('interrupted', 'expired'))
+                            or (projection is not None and accepted_at is not None
+                                and _timestamp(projection['finishedAt']) != accepted_at)):
+                        result = None
+                if isinstance(result, dict):
+                    self._reports[url] = replace(report, **result)
+                    if result.get('status') == 'report_ready':
+                        self._confirmed_until[url] = job.completed_at + REPORT_CONFIRMATION_WINDOW
+                        self._reports[url] = self._present_report(self._reports[url])
+                    if result.get('status') == 'interrupted' and result.get('result') is None:
+                        # An old pin can confirm interruption without extra details.
+                        self._lookup_retries[url] = 0, float('inf')
+                    else:
+                        pending.pop(url)
+                else:
+                    attempt, _ = self._lookup_retries.get(url, (0, 0))
+                    if attempt + 1 == len(REPORT_REFRESH_DELAYS):
+                        if expected_status == 'report_pending':
+                            status = 'report_unavailable' if result == 'missing' else 'report_unconfirmed'
+                            self._reports[url] = replace(report, status=status)
+                            pending.pop(url)
+                        else:
+                            self._lookup_retries[url] = attempt, float('inf')
+                    else:
+                        self._lookup_retries[url] = attempt + 1, now + REPORT_REFRESH_DELAYS[attempt + 1]
+        self._lookup_retries = {url: self._lookup_retries[url] for url in pending if url in self._lookup_retries}
+        if not start or not self._base:
+            return
+        for url, report in pending.items():
+            # A saved link by itself does not enable contact with a service.
+            path = f'{self._base}/reports/'
+            if not url.startswith(path) or '/' in url[len(path):]:
+                continue
+            if now < self._lookup_retries.get(url, (0, 0))[1]:
+                continue
+            deadline = time.monotonic() + REPORT_LOOKUP_TIMEOUT
+            transport = None
+            if self._fetch_report is None:
+                if self._network is None:
+                    self._network = QNetworkAccessManager()
+                transport = _HttpReportLookup(self._network, url, deadline)
+                job = transport.job
+            else:
+                job = self._start_injected_lookup(url, deadline)
+                if job is None:
+                    return
+            self._lookup = _PendingLookup(url, job, self._base, report.started, report.status,
+                                          acknowledged.get(url), deadline, transport)
+            break
+
+    def _cancel_lookup(self):
+        lookup, self._lookup = self._lookup, None
+        if lookup is not None and lookup.transport is not None:
+            lookup.transport.cancel()
+
+    def _start_injected_lookup(self, url, deadline):
+        # A blocking test adapter gets one worker slot, even after a timeout.
+        if not self._fetch_slot.acquire(blocking=False):
+            return None
+        job = _LookupFuture()
+
+        def work():
+            try:
+                result = self._fetch_report(url)
+            except Exception:
+                result = None
+            finally:
+                self._fetch_slot.release()
+            completed_at = time.monotonic()
+            job.complete(result if completed_at < deadline else None, received_at=completed_at)
+
+        try:
+            threading.Thread(target=work, name='ValidatorReportLookupTest', daemon=True).start()
+        except RuntimeError:
+            self._fetch_slot.release()
+            job.complete(None)
+        return job
 
     def _match_recordings(self, runs):
         if not self._pending_recordings:
@@ -334,6 +958,7 @@ class ValidatorReports:
         )
 
     def begin_final_save(self):
+        self._cancel_lookup()
         reports = self._reports_to_save()
         result = Future()
         previous = self._saving
@@ -366,11 +991,31 @@ class ValidatorReports:
         try:
             if config.profile_read_only_reason():
                 return False
-            serialized = [asdict(report) for report in reports]
-            return config.update_config(lambda settings: settings.update({HISTORY_KEY: serialized})).success
+            history, sidecar = _serialize_reports(reports)
+
+            def update(settings):
+                settings[HISTORY_KEY] = history
+                if sidecar is None:
+                    settings.pop(HISTORY_RESULTS_KEY, None)
+                else:
+                    settings[HISTORY_RESULTS_KEY] = sidecar
+
+            return config.update_config(update).success
         except Exception:
             logging.getLogger(__name__).exception('Could not save Validator report history')
             return False
+
+    def _present_report(self, report):
+        if report is None or report.status != 'report_ready':
+            return report
+        # A successful GET is only a recent availability observation. Keep
+        # the saved verdict when it becomes stale, without re-fetching history.
+        finished = _timestamp((report.result or {}).get('finishedAt'))
+        past_retention = (finished is not None and
+                          datetime.now(timezone.utc) - finished >= timedelta(days=REPORT_RETENTION_DAYS))
+        if past_retention or time.monotonic() >= self._confirmed_until.get(report.url, 0):
+            return replace(report, status='report_saved')
+        return report
 
     def recent(self, recordings=()):
         by_id = {recording.recording_id: recording for recording in recordings if recording.recording_id}
@@ -380,13 +1025,16 @@ class ValidatorReports:
             if metadata is not None:
                 kills = metadata.mob_kills if metadata.mob_kills is not None else report.kills
                 report = replace(report, name=_recording_name(metadata, kills), kills=kills)
-            reports.append(report)
+            reports.append(self._present_report(report))
         return tuple(reports)
 
     def live(self) -> ValidatorReport | None:
-        return self._active_report if self._active_id else self._reports.get(self._last_url)
+        if self._active_id:
+            return self._present_report(self._active_report or self._last_run_report)
+        return self._present_report(self._last_run_report or self._reports.get(self._last_url))
 
     def for_recording(self, recording_id) -> ValidatorReport | None:
         if not recording_id:
             return None
-        return next((report for report in self._reports.values() if recording_id in report.recording_ids), None)
+        return self._present_report(next((report for report in self._reports.values()
+                                          if recording_id in report.recording_ids), None))

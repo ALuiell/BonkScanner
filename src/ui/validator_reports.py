@@ -7,7 +7,7 @@ from functools import lru_cache
 from PySide6.QtCore import QDateTime, QLocale, QPointF, QRectF, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
+    QApplication, QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QPushButton,
     QSizePolicy, QVBoxLayout, QWidget,
 )
 
@@ -51,21 +51,197 @@ def validator_icon(kind, color, size=14):
     return QIcon(pixmap)
 
 
-def report_status(report):
+def report_status(status, *, legacy=False):
     return {
-        'active': l10n.tr('Observing'),
-        'retrying': l10n.tr('Retrying delivery'),
-        'finish_pending': l10n.tr('Sending final data'),
+        'active': l10n.tr('Observing') if legacy else l10n.tr('Collecting'),
+        'retrying': l10n.tr('Retrying delivery') if legacy else l10n.tr('Collecting'),
+        'finish_pending': l10n.tr('Sending final data') if legacy else l10n.tr('Finalizing'),
+        'report_pending': l10n.tr('Finalizing'),
         'finish_unconfirmed': l10n.tr('Completion is unconfirmed'),
-        'finished': l10n.tr('Report ready'),
+        'finished': l10n.tr('Completion confirmed'),
+        'report_ready': l10n.tr('Report ready'),
+        'report_saved': l10n.tr('Saved assessment'),
+        'report_unavailable': l10n.tr('Report unavailable'),
+        'report_unconfirmed': l10n.tr('Report could not be verified'),
+        'offline': l10n.tr('Offline'),
         'interrupted': l10n.tr('Interrupted'),
         'expired': l10n.tr('Observation interrupted'),
         'failed': l10n.tr('Delivery interrupted'),
-    }.get(report.status, l10n.tr('Waiting'))
+    }.get(status, l10n.tr('Waiting'))
 
 
 def _warning(report):
-    return report.status in ('interrupted', 'expired', 'failed', 'finish_unconfirmed', 'retrying')
+    return (report.status in ('interrupted', 'expired', 'failed', 'finish_unconfirmed', 'retrying',
+                              'report_unavailable', 'report_unconfirmed')
+            or report.assessment in ('findings', 'inconclusive')
+            or (report.result or {}).get('eligibility', {}).get('status') == 'not_favorable')
+
+
+def report_details(report, *, detailed=True):
+    if report is None:
+        return ''
+    outcomes = {
+        'no_findings': l10n.tr('No findings'), 'findings': l10n.tr('Findings'),
+        'inconclusive': l10n.tr('Inconclusive'),
+    }
+    channels = {
+        'etw': l10n.tr('ETW'), 'security4663': l10n.tr('Security 4663'),
+        'census': l10n.tr('Handle census'), 'environment': l10n.tr('Game environment'),
+        'files': l10n.tr('File integrity'), 'fileIntegrity': l10n.tr('File integrity'),
+        'boundaries': l10n.tr('Run boundaries'), 'imageLoad': l10n.tr('Image loads'),
+        'processAccess': l10n.tr('Process access'),
+    }
+    levels = {
+        'full': l10n.tr('Complete'), 'minor_gaps': l10n.tr('Minor gaps'),
+        'limited': l10n.tr('Limited'), 'critical': l10n.tr('Critical gaps'),
+        'unknown': l10n.tr('Unknown'), 'unavailable': l10n.tr('Unavailable'),
+    }
+    activity = {'finding': l10n.tr('Findings'), 'no_findings': l10n.tr('No findings'),
+                'use_observed': l10n.tr('Access use recorded'), 'review': l10n.tr('Material activity requires review')}
+    result = report.result
+    historical = report.status == 'report_saved'
+    lines = [l10n.tr('Current report availability is unverified.')] if historical else []
+    if result:
+        lines.append(_result_details(result, channels, levels, outcomes, activity, detailed=detailed))
+        return '\n'.join(map(str, lines))
+    if report.status not in ('report_ready', 'report_saved') or report.assessment not in outcomes:
+        return ''
+    lines.append(l10n.tr('Server assessment: {p0}', p0=outcomes[report.assessment]))
+    if report.sensor_quality:
+        quality = ' · '.join(f'{channels[channel]}: {levels[value]}' for channel, value in report.sensor_quality)
+        lines.append(l10n.tr('Observation quality: {p0}', p0=quality))
+    if report.activity:
+        detected = ' · '.join(f'{channels[channel]}: {activity[value]}' for channel, value in report.activity)
+        lines.append(l10n.tr('Activity: {p0}', p0=detected))
+    return '\n'.join(map(str, lines))
+
+
+def _safe_detail(value):
+    """Bound untrusted report text and keep Qt tooltips from interpreting markup."""
+    if isinstance(value, bool):
+        return str(l10n.tr('Yes') if value else l10n.tr('No'))
+    if isinstance(value, (int, float)):
+        return str(value)[:40]
+    if isinstance(value, str):
+        return ''.join(c if c.isprintable() and c not in '<>&' else ' ' for c in value[:120])
+    return ''
+
+
+def _result_details(result, channels, levels, outcomes, activity_states, *, detailed):
+    pending = l10n.tr('Pending')
+    unknown = l10n.tr('Unknown')
+    states = {**activity_states, 'pending': pending, 'unknown': unknown,
+              'findings': l10n.tr('Findings'), 'review': l10n.tr('Material activity requires review')}
+    eligibility = result.get('eligibility') or {}
+    observation = result.get('observation') or {}
+    activity = result.get('activity') or {}
+    eligibility_values = {'pending': pending, 'favorable': l10n.tr('Favorable'),
+                          'not_favorable': l10n.tr('Not favorable')}
+    lines = [l10n.tr('Eligibility: {p0}', p0=eligibility_values.get(eligibility.get('status'), unknown))]
+    assessment = eligibility.get('assessmentStatus')
+    if assessment in outcomes:
+        lines.append(l10n.tr('Server assessment: {p0}', p0=outcomes[assessment]))
+    grade = {'full': l10n.tr('Complete'), 'qualified': l10n.tr('Qualified')}
+    if eligibility.get('quality') in grade:
+        lines.append(l10n.tr('Eligibility quality: {p0}', p0=grade[eligibility['quality']]))
+    sufficient = observation.get('sufficient')
+    lines.append(l10n.tr('Sufficient required observation') if sufficient is True else
+                 l10n.tr('Insufficient required observation') if sufficient is False else
+                 l10n.tr('Required observation: Unknown'))
+    if activity.get('status') in states:
+        lines.append(l10n.tr('Activity: {p0}', p0=states[activity['status']]))
+    image = result.get('imageLoad') or {}
+    image_states = {'unknown': unknown, 'unavailable': l10n.tr('Unavailable'),
+                    'partial': l10n.tr('Partial coverage'), 'observed': l10n.tr('Observed')}
+    image_status = image_states.get(image.get('status'), unknown)
+    if not detailed:
+        lines.append(l10n.tr('Image loads: {p0}', p0=image_status))
+        return '\n'.join(map(str, lines))
+    for section in (eligibility, observation):
+        reasons = section.get('reasons') or []
+        if reasons:
+            details = ', '.join(filter(None, (_safe_detail(reason) for reason in reasons[:10])))
+            if details:
+                lines.append(l10n.tr('Reasons: {p0}', p0=details))
+    quality = observation.get('channels') or {}
+    if isinstance(quality, dict):
+        entries = []
+        for channel, value in quality.items():
+            if channel not in channels:
+                continue
+            reason = _safe_detail(value.get('reason')) if isinstance(value, dict) else ''
+            value = value.get('level') if isinstance(value, dict) else value
+            entries.append(f'{channels[channel]}: {levels.get(value, unknown)}' + (f' ({reason})' if reason else ''))
+        if entries:
+            lines.append(l10n.tr('Observation quality: {p0}', p0=' · '.join(entries)))
+    attribution = {'not_assessed': l10n.tr('Not assessed'), 'resolved': l10n.tr('Resolved'),
+                   'review': l10n.tr('Requires review'), 'unknown': unknown}
+    if activity.get('attribution') in attribution:
+        lines.append(l10n.tr('Attribution: {p0}', p0=attribution[activity['attribution']]))
+    activity_channels = activity.get('channels') or {}
+    if isinstance(activity_channels, dict):
+        entries = []
+        for channel, value in activity_channels.items():
+            if channel not in channels:
+                continue
+            value = value.get('status') if isinstance(value, dict) else value
+            entries.append(f'{channels[channel]}: {states.get(value, unknown)}')
+        if entries:
+            lines.append(l10n.tr('Activity: {p0}', p0=' · '.join(entries)))
+    for key, label in (('requestedRights', lambda value: l10n.tr('Requested rights: {p0}', p0=value)),
+                       ('grantedRights', lambda value: l10n.tr('Granted rights: {p0}', p0=value)),
+                       ('exercisedRights', lambda value: l10n.tr('Exercised rights: {p0}', p0=value))):
+        value = activity.get(key)
+        if isinstance(value, list):
+            value = ', '.join(filter(None, (_safe_detail(item) for item in value[:10])))
+        else:
+            value = _safe_detail(value)
+        if value:
+            lines.append(label(value))
+    security = activity.get('security')
+    if isinstance(security, dict):
+        fields = []
+        for key, label in (('reads', l10n.tr('Reads')), ('writes', l10n.tr('Writes')),
+                           ('moduleReads', l10n.tr('Module reads')), ('carriedUnknown', l10n.tr('Carried unknown')),
+                           ('sharedPrevious', l10n.tr('Shared previous')), ('detailOmitted', l10n.tr('Details omitted')),
+                           ('residualScope', l10n.tr('Residual scope'))):
+            value = _safe_detail(security.get(key))
+            if value:
+                fields.append(f'{label}: {value}')
+        issues = security.get('issues')
+        if isinstance(issues, list) and issues:
+            fields.append(f"{l10n.tr('Reasons')}: " + ', '.join(_safe_detail(v) for v in issues[:10]))
+        if fields:
+            lines.append(l10n.tr('Security: {p0}', p0=' · '.join(fields)))
+        expected = security.get('verifiedExpected')
+        for scope in expected[:10] if isinstance(expected, list) else ():
+            if isinstance(scope, dict):
+                name, current, carried = (_safe_detail(scope.get(key)) for key in ('scope', 'currentReads', 'carriedReads'))
+                if name and current and carried:
+                    lines.append(l10n.tr('Verified expected reads ({p0}): {p1} current, {p2} carried',
+                                         p0=name, p1=current, p2=carried))
+    fields = [str(image_status)]
+    for key, label in (('routeStatus', l10n.tr('Route status')), ('loaded', l10n.tr('Loaded')),
+                       ('unloaded', l10n.tr('Unloaded')), ('retainedModuleGroups', l10n.tr('Retained module groups')),
+                       ('observedThroughMs', l10n.tr('Observed through (ms)')),
+                       ('terminalUncertaintyMs', l10n.tr('End uncertainty (ms)'))):
+        value = _safe_detail(image.get(key))
+        if value:
+            fields.append(f'{label}: {value}')
+    loss = image.get('loss')
+    if isinstance(loss, dict):
+        for key, label in (('modulesOmitted', l10n.tr('Modules omitted')), ('dropped', l10n.tr('Dropped')),
+                           ('decodeErrors', l10n.tr('Decode errors')), ('unassigned', l10n.tr('Unassigned'))):
+            value = _safe_detail(loss.get(key))
+            if value:
+                fields.append(f'{label}: {value}')
+    lines.append(l10n.tr('Image loads: {p0}', p0=' · '.join(fields)))
+    findings = activity.get('findings')
+    if isinstance(findings, list) and findings:
+        values = [_safe_detail(item) for item in findings[:10] if isinstance(item, str)]
+        if any(values):
+            lines.append(l10n.tr('Findings: {p0}', p0=', '.join(filter(None, values))))
+    return '\n'.join(map(str, lines))
 
 
 def _action(text, kind, hint, *, inline=False):
@@ -112,7 +288,8 @@ class ValidatorReportStrip(QFrame):
         self.hide()
 
     def update_report(self, report, fallback=None, *, last=False):
-        label = fallback if report is None else report_status(report)
+        legacy = bool(report and '/v2/sessions/' in report.url)
+        label = fallback if report is None else report_status(report.status, legacy=legacy)
         detail = label
         if report and last:
             detail = l10n.tr('Last report: {p0}', p0=label)
@@ -125,7 +302,8 @@ class ValidatorReportStrip(QFrame):
             detail = label
             warning = True
         url = report.url if report is not None else ''
-        display = (str(label) if label is not None else '', url, partial, warning)
+        summary = report_details(report)
+        display = (str(label) if label is not None else '', str(detail), url, partial, warning, summary)
         if display == self._display:
             return
         self._display = display
@@ -143,9 +321,13 @@ class ValidatorReportStrip(QFrame):
         l10n.display(self._status, 'setText', label)
         self._status.setStyleSheet(f'color: {color}; background: transparent;')
         detail = str(detail)
+        if report and report.status == 'retrying' and not legacy:
+            detail = f'{detail} · {l10n.tr("Retrying delivery")}'
         if partial and detail != str(l10n.tr('Partial coverage')):
             detail = f'{detail} · {l10n.tr("Partial coverage")}'
-        self.setToolTip(f'{l10n.tr("Live Validator")} · {detail}')
+        tooltip = f'{l10n.tr("Live Validator")} · {detail}'
+        self.setToolTip(f'{tooltip}\n{summary}' if summary else tooltip)
+        self._status.setAccessibleDescription(summary)
 
     def _activate(self):
         displayed = self._url
@@ -278,17 +460,21 @@ class _ReportRow(QFrame):
         self._kills.setText(locale.toString(report.kills) if report.kills is not None else '—')
         started = datetime.fromisoformat(report.started)
         self._date.setText(locale.toString(QDateTime(started.astimezone()), 'dd MMM · HH:mm'))
-        status = report_status(report)
+        status = report_status(report.status, legacy='/v2/sessions/' in report.url)
         l10n.display(self._status, 'setText', status)
         color = '#DFB773' if _warning(report) else '#8DBDE6'
         self._dot.setPixmap(validator_icon('dot', color, 8).pixmap(self._dot.size()))
         self._status.setStyleSheet('color: #DFB773;' if _warning(report) else 'color: #CBDCED;')
         self._partial.setVisible(report.partial)
+        summary = report_details(report)
+        self._status.setToolTip(summary)
+        self._status.setAccessibleDescription(summary)
 
 
 class ValidatorHistory(QWidget):
     def __init__(self):
         super().__init__()
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self._rows = {}
         self._reports = None
         self._language = None
@@ -298,6 +484,9 @@ class ValidatorHistory(QWidget):
         self._reflow.setInterval(50)
         self._reflow.timeout.connect(self._apply_width)
         self._layout = QVBoxLayout(self)
+        # The wide row's minimum must not prevent the history from ever
+        # crossing the breakpoint that replaces it with the compact layout.
+        self._layout.setSizeConstraint(QLayout.SetNoConstraint)
         self._layout.setContentsMargins(0, 3, 0, 0)
         self._layout.setSpacing(7)
         title_row = QHBoxLayout()

@@ -3,13 +3,13 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QPushButton, QTabWidget, QWidget
+from PySide6.QtTest import QSignalSpy, QTest
+from PySide6.QtWidgets import QApplication, QPushButton, QTabWidget, QVBoxLayout, QWidget
 
 from app import config
 from app.validator_reports import ValidatorReport
 from ui.validator import SETTINGS_KEY, ValidatorTab
-from ui.validator_reports import ValidatorHistory, ValidatorReportStrip
+from ui.validator_reports import ValidatorHistory, ValidatorReportStrip, report_details
 
 
 class Controller:
@@ -78,22 +78,35 @@ class ValidatorUITests(unittest.TestCase):
         self.assertTrue(history.show_all.isHidden())
 
     def test_history_coalesces_resize_across_compact_breakpoint(self):
+        container = QWidget()
+        self.addCleanup(container.deleteLater)
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(0, 0, 0, 0)
         history = ValidatorHistory()
-        self.addCleanup(history.deleteLater)
+        layout.addWidget(history)
+        font = history.font()
+        font.setPointSize(16)
+        history.setFont(font)
         report = ValidatorReport('https://validator.example/run', '2026-11-11T18:42:00Z', 'finished')
         history.update_reports((report,))
-        history.resize(750, 250)
-        history.show()
+        container.resize(750, 250)
+        container.show()
+        QApplication.processEvents()
         row = history._rows[report.url]
         with patch.object(row, 'set_compact', wraps=row.set_compact) as reflow:
+            timeout = QSignalSpy(history._reflow.timeout)
             for width in (650, 720, 640, 700, 630):
-                history.resize(width, 250)
+                container.resize(width, 250)
+                self.assertEqual(history.width(), width, 'wide layout blocked the requested resize')
+                self.assertEqual(history._reflow.isActive(), width < 680)
             reflow.assert_not_called()
-            QTest.qWait(85)
+            self.assertTrue(timeout.wait(1000))
             reflow.assert_called_once_with(True)
             self.assertTrue(history._headers.isHidden())
-            history.resize(750, 250)
-            QTest.qWait(85)
+            container.resize(750, 250)
+            self.assertEqual(history.width(), 750)
+            self.assertTrue(history._reflow.isActive())
+            self.assertTrue(timeout.wait(1000))
             self.assertEqual([call.args for call in reflow.call_args_list], [(True,), (False,)])
             self.assertFalse(history._headers.isHidden())
 
@@ -140,8 +153,20 @@ class ValidatorUITests(unittest.TestCase):
 
         self.controller.value['coverage'] = {'processAccess': {'status': 'partial'}}
         tab.refresh()
-        self.assertEqual(self.button.accessibleName(), 'Validator · Limited')
+        self.assertEqual(self.button.accessibleName(), 'Validator · Collecting')
+        self.assertEqual(self.button.property('tone'), 'active')
+        self.assertNotIn('Partial coverage', tab.coverage.text())
+
+        self.controller.value.update(security_audit={'status': 'unavailable'},
+                                     coverage={'processAccess': {'status': 'partial', 'failed': 1}},
+                                     active_run_id='active', delivery={'configured': True, 'runs': {
+                                         'active': {'status': 'retrying', 'loss_count': 1},
+                                     }})
+        tab.refresh()
+        self.assertEqual(self.button.accessibleName(), 'Validator · Collecting')
         self.assertEqual(self.button.property('tone'), 'warning')
+        for fault in ('Security audit unavailable', 'Observation checks failed', 'Observation data lost', 'Retrying delivery'):
+            self.assertIn(fault, tab.state.text())
 
     def test_etw_coverage_and_write_priority_are_scoped_to_the_current_run(self):
         tab = self.tab()
@@ -152,7 +177,7 @@ class ValidatorUITests(unittest.TestCase):
                                                       {'priority': 'review', 'localRunId': None}]})
         tab.refresh()
         self.assertEqual(self.button.property('tone'), 'warning')
-        self.assertIn('Local ETW: Partial coverage', tab.coverage.text())
+        self.assertIn('Local ETW: Unavailable', tab.coverage.text())
         self.assertIn('since 1.0 s', tab.coverage.toolTip())
         self.assertNotIn('requested write access', tab.coverage.toolTip())
         self.controller.value['process_access']['findings'].append(
@@ -275,7 +300,7 @@ class ValidatorUITests(unittest.TestCase):
                                      delivery={'configured': True, 'runs': {'current': current}})
         tab.refresh()
         self.assertFalse(tab.copy_link.isEnabled())
-        self.assertEqual(self.button.accessibleName(), 'Validator · Observing')
+        self.assertEqual(self.button.accessibleName(), 'Validator · Collecting')
         current['report_available'] = True
         tab.refresh()
         with patch('ui.validator.QApplication.clipboard') as clipboard:
@@ -375,7 +400,7 @@ class ValidatorUITests(unittest.TestCase):
         self.assertFalse(tab.report_actions.isVisibleTo(tab))
         self.assertFalse(tab.open_report.isEnabled())
         self.assertFalse(tab.copy_link.isEnabled())
-        self.assertEqual(self.button.accessibleName(), 'Validator · Observing')
+        self.assertEqual(self.button.accessibleName(), 'Validator · Collecting')
         runs['current']['report_available'] = True
         tab.refresh()
         self.assertEqual(tab.run_id.text(), 'current-id')
@@ -385,7 +410,7 @@ class ValidatorUITests(unittest.TestCase):
         self.assertTrue(tab.copy_link.isEnabled())
         self.assertFalse(tab.url.isEnabled())
         self.assertTrue(tab.disable.isEnabled())
-        self.assertEqual(self.button.accessibleName(), 'Validator · Observing')
+        self.assertEqual(self.button.accessibleName(), 'Validator · Collecting')
         with patch('ui.validator.QDesktopServices.openUrl') as open_url:
             tab.open_report.click()
             self.assertEqual(open_url.call_args.args[0].toString(),
@@ -427,10 +452,75 @@ class ValidatorUITests(unittest.TestCase):
                'protocol_version': '3', 'report_available': True, 'confirmed_run_end_ms': None}
         self.controller.value['delivery'] = {'configured': True, 'runs': {'ended': run}}
         tab.refresh()
-        self.assertIn('Observation interrupted', tab.delivery.text())
+        self.assertIn('Interrupted', tab.delivery.text())
         run['confirmed_run_end_ms'] = 0
         tab.refresh()
-        self.assertIn('Completion confirmed', tab.delivery.text())
+        self.assertEqual('Finalizing', tab.delivery.text())
+        run['report_available'] = False
+        tab.refresh()
+        self.assertEqual('Report unavailable', tab.delivery.text())
+
+    def test_authoritative_details_agree_across_card_history_and_recording(self):
+        accepted = ValidatorReport(
+            'https://validator.example/reports/session', '2026-11-26T17:21:02Z', 'report_ready',
+            assessment='inconclusive', sensor_quality=(('etw', 'minor_gaps'),),
+            activity=(('processAccess', 'review'),), observation_sufficient=True,
+        )
+        reports = SimpleNamespace(refresh=lambda *_: None, live=lambda: accepted,
+                                  recent=lambda *_: (accepted,), save_failed=False)
+        tab = ValidatorTab(self.controller, QPushButton(), reports=reports)
+        self.addCleanup(tab.deleteLater)
+        tab._active_base = 'https://validator.example'
+        self.controller.value['delivery'] = {'configured': True, 'runs': {'ended': {
+            'session_id': 'session', 'status': 'finished', 'finish_requested': True,
+            'protocol_version': '3', 'report_available': True, 'confirmed_run_end_ms': 15_000,
+        }}}
+        tab.refresh()
+        self.assertEqual('Report ready', tab.delivery.text())
+        summary = tab.assessment.text()
+        self.assertIn('Server assessment: Inconclusive', summary)
+        self.assertNotIn('Eligibility:', summary)
+        self.assertIn('ETW: Minor gaps', summary)
+        self.assertIn('Material activity requires review', summary)
+
+        strip = ValidatorReportStrip(lambda: accepted)
+        self.addCleanup(strip.deleteLater)
+        strip.update_report(accepted)
+        self.assertEqual('Report ready', strip._status.text())
+        self.assertEqual(summary, strip._status.accessibleDescription())
+        tab._history.update_reports((accepted,))
+        row = tab._history._rows[accepted.url]
+        self.assertEqual('Report ready', row._status.text())
+        self.assertEqual(summary, row._status.accessibleDescription())
+
+    def test_projection_details_keep_server_decision_and_distinct_rights(self):
+        projection = {
+            'eligibility': {'status': 'pending', 'assessmentStatus': None, 'quality': None,
+                            'reasons': ['awaiting_finish']},
+            'observation': {'sufficient': None, 'reasons': ['gap'],
+                            'channels': {'etw': {'level': 'limited', 'reason': 'lost'}}},
+            'activity': {'status': 'review', 'attribution': 'unknown',
+                         'channels': {'processAccess': 'use_observed'},
+                         'requestedRights': ['read'], 'grantedRights': ['write'],
+                         'exercisedRights': ['read'], 'findings': ['<unsafe>'],
+                         'security': {'reads': 2, 'writes': 0}},
+            'imageLoad': {'status': 'partial', 'loaded': 2},
+        }
+        report = ValidatorReport('https://validator.example/reports/session',
+                                 '2026-11-26T17:21:02Z', 'interrupted', result=projection)
+        summary = report_details(report)
+        for expected in ('Eligibility: Pending', 'Required observation: Unknown', 'ETW: Limited (lost)',
+                         'Attribution: Unknown', 'Requested rights: read', 'Granted rights: write',
+                         'Exercised rights: read', 'Image loads: Partial coverage', 'Security: Reads: 2'):
+            self.assertIn(expected, summary)
+        self.assertNotIn('<unsafe>', summary)
+        self.assertNotIn('Not favorable', summary)
+
+        strip = ValidatorReportStrip(lambda: report)
+        self.addCleanup(strip.deleteLater)
+        strip.update_report(report)
+        self.assertIn(summary, strip.toolTip())
+        self.assertEqual(summary, strip._status.accessibleDescription())
 
     def test_report_process_access_separates_negotiation_from_local_etw(self):
         tab = self.tab()

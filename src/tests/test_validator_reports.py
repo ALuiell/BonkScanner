@@ -1,18 +1,31 @@
-from dataclasses import replace
+from copy import deepcopy
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 from pathlib import Path
 from types import SimpleNamespace
 import threading
+import time
+from unittest.mock import Mock
 
 import pytest
 
 from app import config
 from app.active_recording_feed import ActiveRecordingState, RECORDING
-from app.validator_reports import HISTORY_KEY, HISTORY_LIMIT, ValidatorReports
+from app.validator_reports import (
+    HISTORY_KEY, HISTORY_LIMIT, HISTORY_RESULTS_KEY, ValidatorReport, ValidatorReports, _HttpReportLookup,
+    _report_result,
+)
 from infra.vod_storage import VodMetadata, VodSnapshot
+from PySide6.QtNetwork import QNetworkAccessManager
 
 BASE = 'https://validator.example'
 CREATED = '2026-11-11T15:00:00.000000Z'
+FINISHED = '2026-11-11T18:43:00Z'
+SESSION = '01234567-1234-4234-8234-012345678901'
+NEXT_SESSION = '01234567-1234-4234-8234-012345678902'
+REPORT = f'{BASE}/reports/{SESSION}'
 PROCESS = (42, CREATED)
 FILETIME = 116444736000000000 + int(datetime.fromisoformat(CREATED).timestamp()) * 10_000_000
 
@@ -55,6 +68,55 @@ def recording(recording_id, captured_at, timer):
 
 def client(pid=42):
     return SimpleNamespace(memory=SimpleNamespace(process_identity=lambda: f'{pid}:{FILETIME}'))
+
+
+def v19_payload(session=SESSION, *, outcome='findings', sufficient=True, state='completed', reason='run_ended'):
+    summary = {
+        'sessionId': session, 'sessionState': state, 'closedReason': reason,
+        'createdAt': CREATED, 'finishedAt': FINISHED, 'updatedAt': FINISHED,
+        'rules': {'assessmentVersion': '19'},
+        'assessment': {'status': outcome, 'reasons': []},
+        'sensorQuality': {name: {'level': 'full', 'reason': 'fixture'} for name in
+                          ('etw', 'census', 'security4663', 'boundaries', 'files', 'environment')},
+        'channelAssessments': {'fileIntegrity': {'status': 'finding'}},
+    }
+    summary['sensorQuality']['etw'].update(observationPercent=100.0, longestGapMs=0, gapCount=0,
+                                           eventsLost=0, buffersLost=0, recordsDropped=0)
+    projection = {key: summary[key] for key in ('sessionId', 'sessionState', 'closedReason', 'finishedAt', 'updatedAt')}
+    projection.update({
+        'projectionVersion': '1', 'assessmentVersion': '19',
+        'lifecycle': 'report_ready' if state == 'completed' and reason == 'run_ended' else 'interrupted',
+        'observation': {'sufficient': sufficient, 'reasons': [] if sufficient else ['network_gap'],
+                        'channels': deepcopy(summary['sensorQuality'])},
+        'activity': {
+            'status': 'findings', 'attribution': 'review',
+            'channels': {'processAccess': 'review', 'environment': 'no_findings', 'fileIntegrity': 'finding'},
+            'requestedRights': ['write_memory'], 'grantedRights': ['read_memory'], 'exercisedRights': ['write_memory'],
+            'security': {'readThrough': 'exhausted', 'reads': 0, 'writes': 1, 'moduleReads': 0,
+                         'carriedUnknown': 0, 'sharedPrevious': 0, 'detailOmitted': 0,
+                         'issues': ['target_unverified'], 'claimsConsistent': True, 'verifiedExpected': [],
+                         'residualScope': 'unknown', 'unresolvedCurrentReads': None, 'unresolvedCarriedReads': None},
+            'findings': ['file_mismatch'],
+        },
+        'imageLoad': {'status': 'partial', 'negotiated': True, 'routeStatus': 'reported_partial',
+                      'observedThroughMs': 14998, 'confirmedRunEndMs': 15000, 'terminalUncertaintyMs': 2,
+                      'loaded': 0, 'unloaded': 0, 'retainedModuleGroups': 0, 'positiveEvidence': False,
+                      'loss': {'modulesOmitted': 0, 'dropped': 1, 'decodeErrors': 0, 'unassigned': 0}},
+        'eligibility': {'status': 'not_favorable', 'assessmentStatus': outcome, 'reasons': [], 'quality': None},
+    })
+    return summary, projection
+
+
+def favorable_payload():
+    summary, projection = v19_payload(outcome='no_findings')
+    projection['activity'].update(status='no_findings', attribution='resolved', findings=[],
+                                  channels=dict.fromkeys(projection['activity']['channels'], 'no_findings'),
+                                  exercisedRights=[])
+    projection['activity']['security'].update(writes=0, issues=[], residualScope='none',
+                                              unresolvedCurrentReads=0, unresolvedCarriedReads=0)
+    projection['eligibility'].update(status='favorable', quality='full')
+    summary['channelAssessments']['fileIntegrity']['status'] = 'no_findings'
+    return summary, projection
 
 
 def test_recording_link_survives_restart_and_same_seed_does_not_link_old_attempt(settings):
@@ -243,11 +305,699 @@ def test_v3_completion_requires_acknowledged_run_end_including_zero(settings):
     zero_confirmation = run('zero', protocol_version='3', report_available=True,
                             status='finished', finish_reason='run_ended', confirmed_run_end_ms=0)
     v2 = run('legacy', status='finished', finish_reason='run_ended')
-    history.refresh(snapshot(None, interrupted=no_confirmation, zero=zero_confirmation, legacy=v2), BASE, force=True)
+    history.refresh(snapshot(None, interrupted=no_confirmation, zero=zero_confirmation, legacy=v2), BASE,
+                    persist=False)
+    history.save(force=True)
     reports = {report.url.rsplit('/', 1)[-1]: report for report in ValidatorReports().recent()}
     assert reports['interrupted'].status == 'interrupted'
-    assert reports['zero'].status == 'finished'
+    assert reports['zero'].status == 'report_pending'
     assert reports['legacy'].status == 'finished'
+
+
+def test_v3_finalizing_survives_reload_and_requires_a_matching_pinned_report(settings):
+    release = threading.Event()
+    summary, projection = v19_payload()
+
+    def fetch(url):
+        assert url == REPORT
+        assert threading.current_thread() is not threading.main_thread()
+        assert release.wait(2)
+        return _report_result(summary, SESSION, projection)
+
+    current = run(SESSION, ((10, 500, 0, 2), (11, 500, 0, 3)), protocol_version='3', report_available=True,
+                  partial=True, observed_ms=20000)
+    history = ValidatorReports(fetch_report=fetch)
+    history.refresh(snapshot('first', first=current), BASE, force=True)
+    assert history.live().status == 'active' and not history.live().partial
+    history.observe_recording(recording('capture', 10.5, 2.5), client(), client())
+    pending = dict(current, status='retrying', finish_requested=True, finish_reason='run_ended')
+    history.refresh(snapshot(None, first=pending), force=True)
+    assert history.live().status == 'finish_pending' and history._lookup is None
+    ack = dict(pending, status='finished', confirmed_run_end_ms=20000)
+    try:
+        history.refresh(snapshot(None, first=ack), force=True)
+        job = history._lookup[1]
+        assert not job.done()
+        assert history.live().status == 'report_pending'
+        assert ValidatorReports().for_recording('capture').status == 'report_pending'
+    finally:
+        release.set()
+    job.result(timeout=2)
+    history.refresh(snapshot(None, first=ack), force=True)
+    result = history.live()
+    assert result.status == 'report_ready' and result.assessment == 'findings' and result.observation_sufficient
+    assert result.activity == (('processAccess', 'review'), ('environment', 'no_findings'), ('fileIntegrity', 'finding'))
+    assert result.result == projection
+    assert ValidatorReports().for_recording('capture') == replace(result, status='report_saved')
+
+    legacy = _report_result(dict(summary, rules={'assessmentVersion': '18'}, sensorQuality=None), SESSION)
+    assert legacy['status'] == 'report_ready' and legacy['assessment'] == 'findings'
+    assert 'observation_sufficient' not in legacy and 'result' not in legacy
+    assert legacy['activity'] == (('fileIntegrity', 'finding'),)
+
+
+@pytest.mark.parametrize(('section', 'field', 'value'), [
+    ('result', 'sessionId', '00000000-0000-0000-0000-000000000000'),
+    ('summary', 'sessionId', '00000000-0000-0000-0000-000000000000'),
+    ('result', 'assessmentVersion', '18'),
+    ('summary', 'rules', {'assessmentVersion': '18'}),
+    ('result', 'projectionVersion', '2'),
+    ('result', 'lifecycle', 'collecting'),
+    ('result', 'finishedAt', '2026-11-11T18:42:59Z'),
+    ('result', 'updatedAt', '2026-11-11T18:43:00'),
+    ('summary', 'createdAt', '2026-11-11T19:00:00Z'),
+    ('result', 'closedReason', 'user_stopped'),
+    ('result', 'sessionState', 'active'),
+    ('result', 'imageLoad', []),
+    ('summary', 'assessment', {'status': 'inconclusive'}),
+])
+def test_v19_rejects_mismatched_or_malformed_projection(section, field, value):
+    summary, projection = v19_payload()
+    (summary if section == 'summary' else projection)[field] = value
+    assert _report_result(summary, SESSION, projection) is None
+
+
+@pytest.mark.parametrize('damage', ['extra_private', 'bad_count', 'bad_loss', 'bad_scope', 'missing_etw'])
+def test_v19_nested_projection_is_strict_and_allowlisted(damage):
+    summary, projection = v19_payload()
+    if damage == 'extra_private':
+        projection['activity']['security']['rawRecordId'] = 123
+    elif damage == 'bad_count':
+        projection['activity']['security']['reads'] = -1
+    elif damage == 'bad_loss':
+        projection['imageLoad']['loss']['dropped'] = 'unknown'
+    elif damage == 'bad_scope':
+        projection['activity']['security']['verifiedExpected'] = [{'scope': 'arbitrary', 'currentReads': 1, 'carriedReads': 0}]
+    else:
+        del projection['observation']['channels']['etw']['eventsLost']
+        del summary['sensorQuality']['etw']['eventsLost']
+    assert _report_result(summary, SESSION, projection) is None
+
+
+def test_v19_consumes_decisions_without_recomputing_from_legacy_assessment_or_levels():
+    summary, projection = v19_payload(outcome='no_findings', sufficient=False)
+    assert _report_result(summary, SESSION) is None
+    result = _report_result(summary, SESSION, projection)
+    assert result['observation_sufficient'] is False
+    assert result['result']['eligibility']['status'] == 'not_favorable'
+    projection['eligibility']['status'] = 'favorable'
+    assert _report_result(summary, SESSION, projection) is None
+    projection['observation']['sufficient'] = True
+    assert _report_result(summary, SESSION, projection) is None  # conflicting activity
+    projection['activity'].update(status='no_findings', attribution='resolved', findings=[],
+                                  channels=dict.fromkeys(projection['activity']['channels'], 'no_findings'))
+    projection['eligibility'].update(quality='qualified')
+    projection['activity']['security'].update(writes=0, issues=[], residualScope='none',
+                                               unresolvedCurrentReads=0, unresolvedCarriedReads=0)
+    projection['activity']['exercisedRights'] = []
+    projection['observation']['reasons'] = []
+    summary['channelAssessments']['fileIntegrity']['status'] = 'no_findings'
+    assert _report_result(summary, SESSION, projection)['result']['eligibility']['status'] == 'favorable'
+
+
+@pytest.mark.parametrize(('path', 'value'), [
+    (('activity', 'exercisedRights'), ['write_memory']),
+    (('activity', 'status'), 'review'),
+    (('activity', 'attribution'), 'unknown'),
+    (('activity', 'channels', 'processAccess'), 'use_observed'),
+    (('activity', 'channels', 'environment'), 'finding'),
+    (('activity', 'channels', 'fileIntegrity'), 'pending'),
+    (('eligibility', 'assessmentStatus'), 'inconclusive'),
+    (('observation', 'sufficient'), False),
+    *[(('observation', 'channels', channel, 'level'), 'limited')
+      for channel in ('etw', 'census', 'security4663', 'files', 'environment', 'boundaries')],
+])
+def test_contradictory_favorable_result_is_rejected_live_and_on_restore(settings, path, value):
+    summary, projection = favorable_payload()
+    assert _report_result(summary, SESSION, projection) is not None
+    row = projection
+    for key in path[:-1]:
+        row = row[key]
+    row[path[-1]] = value
+    summary['sensorQuality'] = deepcopy(projection['observation']['channels'])
+    summary['assessment']['status'] = projection['eligibility']['assessmentStatus']
+    assert _report_result(summary, SESSION, projection) is None
+
+    # A sidecar supplies the same projection independently of the network summary.
+    stored = ValidatorReport(REPORT, CREATED, 'report_ready', recording_ids=('capture',), result=projection)
+    assert ValidatorReports._write_reports((stored,))
+    report = ValidatorReports().for_recording('capture')
+    assert report.url == REPORT and report.status == 'finished'
+    assert report.result is None and report.assessment is None
+
+
+@pytest.mark.parametrize('damage', ['summary_finding', 'grade_mismatch', 'eligibility_reason', 'incomplete_query',
+                                    'unknown_residual', 'omitted_detail'])
+def test_favorable_rejects_additional_explicit_contradictions(damage):
+    summary, projection = favorable_payload()
+    security = projection['activity']['security']
+    if damage == 'summary_finding':
+        summary['channelAssessments']['fileIntegrity']['status'] = 'finding'
+    elif damage == 'grade_mismatch':
+        summary['assessment']['quality'] = 'qualified'
+    elif damage == 'eligibility_reason':
+        projection['eligibility']['reasons'] = ['network_gap']
+    elif damage == 'incomplete_query':
+        security['readThrough'] = 'row_budget'
+    elif damage == 'unknown_residual':
+        security['unresolvedCurrentReads'] = None
+    else:
+        security['detailOmitted'] = 1
+    assert _report_result(summary, SESSION, projection) is None
+
+
+@pytest.mark.parametrize('damage', ['unreported_read', 'uncredited_read', 'uncredited_carry', 'overcredited_read'])
+def test_favorable_read_accounting_consistency_live_and_restored(settings, damage):
+    summary, projection = favorable_payload()
+    security = projection['activity']['security']
+    if damage == 'unreported_read':
+        security['reads'] = 1
+        security['verifiedExpected'] = [{'scope': 'observer_module', 'currentReads': 1, 'carriedReads': 0}]
+    elif damage == 'uncredited_carry':
+        security['carriedUnknown'] = 1
+    else:
+        security['reads'] = 1
+        projection['activity']['exercisedRights'] = ['read_memory']
+        projection['activity']['channels']['processAccess'] = 'use_observed'
+        if damage == 'overcredited_read':
+            security['verifiedExpected'] = [{'scope': 'observer_module', 'currentReads': 2, 'carriedReads': 0}]
+    assert _report_result(summary, SESSION, projection) is None
+    report = ValidatorReport(REPORT, CREATED, 'report_ready', recording_ids=('capture',), result=projection)
+    assert ValidatorReports._write_reports((report,))
+    restored = ValidatorReports().for_recording('capture')
+    assert restored.url == REPORT and restored.result is None
+    assert restored.assessment is None and restored.status == 'finished'
+
+
+def test_qualified_favorable_result_accepts_observed_read_and_granted_write():
+    summary, projection = favorable_payload()
+    projection['observation']['channels']['etw']['level'] = 'minor_gaps'
+    summary['sensorQuality'] = deepcopy(projection['observation']['channels'])
+    projection['activity']['exercisedRights'] = ['read_memory']
+    projection['activity']['grantedRights'] = ['write_memory']
+    projection['activity']['channels']['processAccess'] = 'use_observed'
+    projection['activity']['security']['reads'] = 1
+    projection['activity']['security']['verifiedExpected'] = [
+        {'scope': 'observer_module', 'currentReads': 1, 'carriedReads': 0},
+    ]
+    projection['eligibility']['quality'] = 'qualified'
+    result = _report_result(summary, SESSION, projection)
+    assert result['result']['eligibility'] == projection['eligibility']
+
+
+@pytest.mark.parametrize(('state', 'reason', 'status'), [
+    ('interrupted', 'inactivity_timeout', 'expired'),
+    ('interrupted', 'user_stopped', 'interrupted'),
+    ('completed', 'user_stopped', 'interrupted'),
+])
+def test_v19_interruption_retains_nonfavorable_server_details(state, reason, status):
+    summary, projection = v19_payload(state=state, reason=reason, sufficient=False)
+    if status == 'expired':
+        # Expiry is stamped after the last observed progress.
+        summary['updatedAt'] = projection['updatedAt'] = '2026-11-11T18:42:00Z'
+    result = _report_result(summary, SESSION, projection)
+    assert result['status'] == status
+    assert result['result']['activity']['findings'] == ['file_mismatch']
+
+
+@pytest.mark.parametrize('reply, expected', [('missing', 'report_unavailable'), (None, 'report_unconfirmed')])
+def test_v3_lookup_is_bounded_and_preserves_distinct_failure_status(settings, monkeypatch, reply, expected):
+    monkeypatch.setattr('app.validator_reports.REPORT_REFRESH_DELAYS', (0, 0))
+    fetch = Mock(return_value=reply)
+    history = ValidatorReports(fetch_report=fetch)
+    ack = run('ended', protocol_version='3', report_available=True, status='finished', finish_requested=True,
+              finish_reason='run_ended', confirmed_run_end_ms=20_000)
+    ended = snapshot(None, last=ack)
+    history.refresh(ended, BASE, force=True)
+    for _ in range(2):
+        history._lookup[1].result(timeout=2)
+        history.refresh(ended, force=True)
+    history.refresh(ended, force=True)
+    assert fetch.call_count == 2 and history.live().status == expected
+    assert ValidatorReports().recent()[0].status == expected
+
+
+def test_v3_short_finish_without_public_report_stays_linkless(settings):
+    fetch = Mock()
+    history = ValidatorReports(fetch_report=fetch)
+    ack = run('short', status='finished', protocol_version='3', finish_requested=True, finish_reason='run_ended',
+              confirmed_run_end_ms=5_000, report_available=False, observed_ms=5_000)
+    history.refresh(snapshot(None, short=ack), BASE, force=True)
+    assert history.live().status == 'report_unavailable' and not history.live().url
+    assert history.recent() == () and HISTORY_KEY not in settings
+    fetch.assert_not_called()
+
+
+def test_v3_no_finish_ack_never_starts_result_lookup(settings):
+    fetch = Mock()
+    history = ValidatorReports(fetch_report=fetch)
+    ended = run(SESSION, status='finished', protocol_version='3', finish_requested=True, finish_acknowledged=False,
+                confirmed_run_end_ms=20_000, report_available=True, finish_reason='run_ended')
+    history.refresh(snapshot(None, ended=ended), BASE, force=True)
+    assert history.live().status == 'finish_unconfirmed' and history._lookup is None
+    fetch.assert_not_called()
+
+
+def test_acknowledged_stop_keeps_interruption_and_can_receive_public_details(settings, monkeypatch):
+    monkeypatch.setattr('app.validator_reports.REPORT_REFRESH_DELAYS', (0, 0))
+    summary, projection = v19_payload(state='interrupted', reason='user_stopped', sufficient=False)
+    completed_summary, completed_projection = v19_payload()
+    fetch = Mock(side_effect=[
+        _report_result(completed_summary, SESSION, completed_projection),
+        _report_result(summary, SESSION, projection),
+    ])
+    history = ValidatorReports(fetch_report=fetch)
+    ended = run(SESSION, status='finished', protocol_version='3', finish_requested=True, finish_acknowledged=True,
+                report_available=True, finish_reason='user_stopped', observed_ms=20_000, last_ack=FINISHED)
+    state = snapshot(None, ended=ended)
+    history.refresh(state, BASE, force=True)
+    history._lookup[1].result(timeout=2)
+    history.refresh(state, force=True)
+    assert history.live().status == 'interrupted' and history.live().result is None
+    history._lookup[1].result(timeout=2)
+    history.refresh(state, force=True)
+    assert history.live().status == 'interrupted' and history.live().result == projection
+    assert ValidatorReports().recent()[0] == history.live()
+    assert fetch.call_count == 2
+
+
+def test_v19_projection_must_match_the_known_finish_ack_timestamp(settings, monkeypatch):
+    monkeypatch.setattr('app.validator_reports.REPORT_REFRESH_DELAYS', (0,))
+    summary, projection = v19_payload()
+    fetch = Mock(return_value=_report_result(summary, SESSION, projection))
+    history = ValidatorReports(fetch_report=fetch)
+    ended = run(SESSION, status='finished', protocol_version='3', finish_requested=True, finish_acknowledged=True,
+                confirmed_run_end_ms=20_000, report_available=True, finish_reason='run_ended',
+                last_ack='2026-11-11T18:43:01Z')
+    state = snapshot(None, ended=ended)
+    history.refresh(state, BASE, force=True)
+    history._lookup[1].result(timeout=2)
+    history.refresh(state, force=True)
+    assert history.live().status == 'report_unconfirmed' and history.live().result is None
+
+
+@pytest.fixture
+def report_server():
+    routes, requests = {}, []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            requests.append((self.path, self.headers.get('Accept')))
+            route = routes.get(self.path)
+            if route is None:
+                self.send_error(404)
+                return
+            try:
+                route(self)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass  # Expected if the client aborted by its deadline.
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+        worker = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
+        worker.start()
+        try:
+            yield f'http://localhost:{server.server_port}', routes, requests
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def report_response(handler, status, payload=None, *, location=None):
+    body = json.dumps(payload).encode()
+    handler.send_response(status)
+    handler.send_header('Content-Type', 'application/json; charset=utf-8')
+    handler.send_header('Content-Length', str(len(body)))
+    if location is not None:
+        handler.send_header('Location', location)
+    handler.end_headers()
+    handler.wfile.write(body)
+
+
+def fetch_over_loopback(qtbot, url):
+    network = QNetworkAccessManager()
+    lookup = _HttpReportLookup(network, url, time.monotonic() + 2)
+    qtbot.waitUntil(lookup.job.done, timeout=3000)
+    return lookup.job.result()
+
+
+def test_report_lookup_starts_with_versioned_public_endpoint_and_never_follows_redirects(
+    monkeypatch, qtbot, report_server,
+):
+    base, routes, requests = report_server
+    path = f'/prefix/v3/sessions/{SESSION}/result-v1'
+    url = f'{base}/prefix/reports/{SESSION}'
+    summary, projection = v19_payload()
+    routes[path] = lambda handler: report_response(handler, 302, location='/redirected')
+    assert fetch_over_loopback(qtbot, url) is None
+    assert requests == [(path, 'application/json')]
+
+    routes[path] = lambda handler: report_response(handler, 200, {'summary': summary, 'result': projection})
+    assert fetch_over_loopback(qtbot, url)['result'] == projection
+
+    monkeypatch.setattr('app.validator_reports.MAX_REPORT_RESPONSE', 64)
+    assert fetch_over_loopback(qtbot, url) is None
+
+
+@pytest.mark.parametrize(('result_status', 'legacy_status', 'pin', 'expected'), [
+    (404, 200, '18', 'report_ready'),
+    (404, 200, '19', None),
+    (404, 404, '18', 'missing'),
+    (503, 200, '18', None),
+    (200, 200, '18', 'report_ready'),
+    (200, 200, '19', None),
+])
+def test_report_endpoint_fallback_only_on_404(qtbot, report_server, result_status, legacy_status, pin, expected):
+    base, routes, requests = report_server
+    legacy_path = f'/v3/sessions/{SESSION}'
+    result_path = f'{legacy_path}/result-v1'
+    summary, _ = v19_payload()
+    summary['rules']['assessmentVersion'] = pin
+    routes[result_path] = lambda handler: report_response(handler, result_status, {'summary': summary, 'result': None})
+    routes[legacy_path] = lambda handler: report_response(handler, legacy_status, {'summary': summary})
+    result = fetch_over_loopback(qtbot, f'{base}/reports/{SESSION}')
+    assert (result['status'] if isinstance(result, dict) else result) == expected
+    assert [path for path, _ in requests] == [result_path] + ([legacy_path] if result_status == 404 else [])
+    if isinstance(result, dict):
+        assert result['assessment_version'] == '18' and 'result' not in result
+
+
+def acknowledged_run(session, **fields):
+    return run(session, protocol_version='3', report_available=True, status='finished', finish_requested=True,
+               finish_reason='run_ended', confirmed_run_end_ms=20_000, **fields)
+
+
+@pytest.mark.parametrize('stall', ['headers', 'body', 'fallback'])
+def test_http_deadline_aborts_stalled_lookup_and_next_report_succeeds(
+    settings, monkeypatch, qtbot, report_server, stall,
+):
+    monkeypatch.setattr('app.validator_reports.REPORT_LOOKUP_TIMEOUT', 0.4)
+    monkeypatch.setattr('app.validator_reports.REPORT_REFRESH_DELAYS', (0,))
+    base, routes, requests = report_server
+    legacy_path = f'/v3/sessions/{SESSION}'
+    path = f'{legacy_path}/result-v1'
+    next_path = f'/v3/sessions/{NEXT_SESSION}/result-v1'
+    summary, projection = v19_payload()
+    next_summary, next_projection = v19_payload(NEXT_SESSION)
+    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def delayed(handler):
+        if stall == 'body':
+            raw = json.dumps({'summary': summary, 'result': projection}).encode()
+            handler.send_response(200)
+            handler.send_header('Content-Type', 'application/json')
+            handler.send_header('Content-Length', str(len(raw) + 1))
+            handler.end_headers()
+            handler.wfile.write(raw)
+        started.set()
+        try:
+            if release.wait(3) and stall != 'body':
+                report_response(handler, 200, {'summary': summary, 'result': projection})
+        finally:
+            finished.set()
+
+    if stall == 'fallback':
+        routes[path] = lambda handler: report_response(handler, 404)
+        routes[legacy_path] = delayed
+    else:
+        routes[path] = delayed
+    routes[next_path] = lambda handler: report_response(
+        handler, 200, {'summary': next_summary, 'result': next_projection},
+    )
+    history = ValidatorReports()
+    old = snapshot(None, old=acknowledged_run(SESSION))
+    both = snapshot(None, old=acknowledged_run(SESSION), new=acknowledged_run(
+        NEXT_SESSION, started_at='2026-11-11T18:42:01Z',
+    ))
+    try:
+        history.refresh(old, base, force=True)
+        expired = history._lookup
+        qtbot.waitUntil(started.is_set, timeout=1500)
+        assert not expired.job.done()
+        qtbot.waitUntil(expired.job.done, timeout=1500)
+        assert expired.job.result() is None
+        assert expired.transport._reply is None
+        history.refresh(both, force=True)
+        assert history._lookup.url.endswith(NEXT_SESSION)
+        qtbot.waitUntil(history._lookup.job.done, timeout=1500)
+        history.refresh(both, force=True)
+        assert history.live().status == 'report_ready' and history.live().result == next_projection
+        release.set()
+        qtbot.waitUntil(finished.is_set, timeout=1500)
+        history.refresh(both, force=True)
+        old_report = next(report for report in history.recent() if report.url.endswith(SESSION))
+        assert old_report.status == 'report_unconfirmed' and old_report.result is None
+        assert [request_path for request_path, _ in requests] == (
+            [path, legacy_path, next_path] if stall == 'fallback' else [path, next_path]
+        )
+    finally:
+        release.set()
+
+
+def test_expired_injection_slot_drops_late_result_without_spawning_workers(settings, monkeypatch):
+    now = 100
+    monkeypatch.setattr('app.validator_reports.time', SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr('app.validator_reports.REPORT_REFRESH_DELAYS', (0,))
+    release = threading.Event()
+    summary, projection = v19_payload()
+    next_summary, next_projection = v19_payload(NEXT_SESSION)
+
+    def blocked(url):
+        if url.endswith(SESSION):
+            assert release.wait(3)
+            return _report_result(summary, SESSION, projection)
+        return _report_result(next_summary, NEXT_SESSION, next_projection)
+
+    fetch = Mock(side_effect=blocked)
+    history = ValidatorReports(fetch_report=fetch)
+    old = snapshot(None, old=acknowledged_run(SESSION))
+    both = snapshot(None, old=acknowledged_run(SESSION), new=acknowledged_run(NEXT_SESSION))
+    try:
+        history.refresh(old, BASE, force=True)
+        expired = history._lookup
+        now += 3
+        for _ in range(10):
+            history.refresh(both, force=True)
+            assert history._lookup is None
+        release.set()
+        assert expired.job.result(timeout=2) is None
+        assert fetch.call_count == 1
+        history.refresh(both, force=True)
+        history._lookup.job.result(timeout=2)
+        history.refresh(both, force=True)
+        assert history._reports[REPORT].status == 'report_unconfirmed'
+        assert history._reports[f'{BASE}/reports/{NEXT_SESSION}'].status == 'report_ready'
+    finally:
+        release.set()
+
+
+def test_stale_active_response_stays_pending_and_retries_for_terminal_result(settings, monkeypatch):
+    monkeypatch.setattr('app.validator_reports.REPORT_REFRESH_DELAYS', (0, 0))
+    summary, projection = v19_payload()
+    stale_summary = dict(summary, sessionState='active', finishedAt=None, closedReason=None, freshness='stale')
+    stale_result = dict(projection, sessionState='active', finishedAt=None, closedReason=None, lifecycle='collecting')
+    fetch = Mock(side_effect=[
+        _report_result(stale_summary, SESSION, stale_result),
+        _report_result(summary, SESSION, projection),
+    ])
+    ack = run(SESSION, protocol_version='3', report_available=True, status='finished', finish_requested=True,
+              finish_reason='run_ended', confirmed_run_end_ms=20_000)
+    ended = snapshot(None, last=ack)
+    history = ValidatorReports(fetch_report=fetch)
+    history.refresh(ended, BASE, force=True)
+    history._lookup[1].result(timeout=2)
+    history.refresh(ended, force=True)
+    assert history.live().status == 'report_pending' and history.live().result is None
+    history._lookup[1].result(timeout=2)
+    history.refresh(ended, force=True)
+    assert history.live().status == 'report_ready' and history.live().result == projection
+
+
+def test_inflight_result_from_previous_receiver_is_discarded(settings):
+    summary, projection = v19_payload()
+    fetch = Mock(return_value=_report_result(summary, SESSION, projection))
+    history = ValidatorReports(fetch_report=fetch)
+    ack = run(SESSION, protocol_version='3', report_available=True, status='finished', finish_requested=True,
+              finish_reason='run_ended', confirmed_run_end_ms=20_000)
+    history.refresh(snapshot(None, last=ack), BASE, force=True)
+    history._lookup[1].result(timeout=2)
+    history.refresh(snapshot(None), 'https://different.example', force=True)
+    assert history.recent()[0].status == 'report_pending'
+    assert history.recent()[0].result is None and history._lookup is None
+
+
+@dataclass
+class OldValidatorReport:
+    # Constructor shape consumed by the pre-v19 history parser.
+    url: str
+    started: str
+    status: str
+    partial: bool = False
+    recording_ids: tuple[str, ...] = ()
+    name: str | None = None
+    kills: int | None = None
+    short_attempt: bool | None = None
+
+
+def test_history_round_trip_and_old_rewrite_preserve_associations(settings):
+    summary, projection = v19_payload()
+    v19 = ValidatorReport(REPORT, CREATED, recording_ids=('first',), name='Dice', kills=100,
+                          **_report_result(summary, SESSION, projection))
+    old = OldValidatorReport(f'{BASE}/v2/sessions/old', CREATED, 'finished', True, ('old',), 'Old run', 50, False)
+    settings[HISTORY_KEY] = [asdict(old)]
+    assert ValidatorReports().for_recording('old') == ValidatorReport(**asdict(old))
+
+    legacy = replace(v19, url=f'{BASE}/reports/legacy', result=None, assessment_version='18',
+                     observation_sufficient=None, recording_ids=('legacy',))
+    pending = ValidatorReport(f'{BASE}/reports/pending', CREATED, 'report_pending', recording_ids=('pending',))
+    unconfirmed = replace(pending, url=f'{BASE}/reports/unconfirmed', status='report_unconfirmed')
+    unavailable = replace(pending, url=f'{BASE}/reports/unavailable', status='report_unavailable')
+    reports = (v19, legacy, pending, unconfirmed, unavailable, ValidatorReport(**asdict(old)))
+    assert ValidatorReports._write_reports(reports)
+    assert ValidatorReports().recent() == (
+        replace(v19, status='report_saved'), replace(legacy, status='report_saved'), *reports[2:],
+    )
+    old_rows = [OldValidatorReport(**row) for row in settings[HISTORY_KEY]]
+    assert [row.status for row in old_rows] == [
+        'finished', 'finished', 'finish_unconfirmed', 'finish_unconfirmed', 'failed', 'finished',
+    ]
+    assert old_rows[-1] == old
+    old_rows[0] = replace(old_rows[0], recording_ids=('recorded-in-old',), name='Renamed', kills=200)
+    settings[HISTORY_KEY] = json.loads(json.dumps([asdict(row) for row in old_rows]))
+    restored = ValidatorReports()
+    assert restored.for_recording('first') is None
+    assert restored.for_recording('recorded-in-old') == replace(
+        v19, status='report_saved', recording_ids=('recorded-in-old',), name='Renamed', kills=200,
+    )
+
+
+def test_old_favorable_history_preserves_assessment_without_claiming_availability(settings):
+    started, finished = '2020-01-01T10:00:00Z', '2020-01-01T11:00:00Z'
+    summary, projection = favorable_payload()
+    summary.update(createdAt=started, finishedAt=finished, updatedAt=finished)
+    projection.update(finishedAt=finished, updatedAt=finished)
+    accepted = ValidatorReport(REPORT, started, recording_ids=('capture',),
+                               **_report_result(summary, SESSION, projection))
+    assert ValidatorReports._write_reports((accepted,))
+    original = deepcopy(settings)
+
+    fetch = Mock()
+    restored = ValidatorReports(fetch_report=fetch)
+    for _ in range(3):
+        restored.refresh(snapshot(None), BASE, force=True)
+    assert restored.live() is None
+    report = restored.for_recording('capture')
+    assert restored.recent() == (report,)
+    assert report == replace(accepted, status='report_saved')
+    assert report.result['eligibility']['status'] == 'favorable'
+    fetch.assert_not_called()
+    assert settings == original
+
+    # Persist the restored object through the unchanged eight-field contract.
+    assert ValidatorReports._write_reports((report,))
+    assert settings == original
+
+
+def test_confirmed_availability_ages_to_saved_without_network_poll(settings, monkeypatch):
+    now = 100.0
+    monkeypatch.setattr('app.validator_reports.time', SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr('app.validator_reports.REPORT_CONFIRMATION_WINDOW', 5)
+    summary, projection = favorable_payload()
+    fetch = Mock(return_value=_report_result(summary, SESSION, projection))
+    history = ValidatorReports(fetch_report=fetch)
+    snap = snapshot(None, ended=acknowledged_run(SESSION))
+    history.refresh(snap, BASE, force=True)
+    history._lookup.job.result(timeout=2)
+    history.refresh(snap, force=True)
+    assert history.live().status == 'report_ready'
+    now += 6
+    assert history.live().status == 'report_saved'
+    history.refresh(snap, force=True)
+    assert history.recent()[0].status == 'report_saved'
+    assert history.recent()[0].result == projection
+    assert fetch.call_count == 1
+
+
+def test_delayed_refresh_consumption_does_not_extend_confirmation_window(settings, monkeypatch):
+    now = 100.0
+    monkeypatch.setattr('app.validator_reports.time', SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr('app.validator_reports.REPORT_CONFIRMATION_WINDOW', 5)
+    summary, projection = favorable_payload()
+    fetch = Mock(return_value=_report_result(summary, SESSION, projection))
+    history = ValidatorReports(fetch_report=fetch)
+    snap = snapshot(None, ended=acknowledged_run(SESSION))
+    history.refresh(snap, BASE, force=True)
+    history._lookup.job.result(timeout=2)
+    assert history._lookup.job.completed_at == 100
+    now += 6
+    history.refresh(snap, force=True)
+    assert history.live().status == 'report_saved'
+    assert history.live().result == projection
+    assert fetch.call_count == 1
+
+
+@pytest.mark.parametrize('damage', ['missing', 'version', 'wrong_start', 'wrong_status', 'malformed', 'orphan'])
+def test_bad_or_stale_sidecar_never_replaces_legacy_row(settings, damage):
+    summary, projection = v19_payload()
+    report = ValidatorReport(REPORT, CREATED, recording_ids=('old-link',), **_report_result(summary, SESSION, projection))
+    assert ValidatorReports._write_reports((report,))
+    sidecar = settings[HISTORY_RESULTS_KEY]
+    entry = sidecar['entries'][REPORT]
+    if damage == 'missing':
+        settings.pop(HISTORY_RESULTS_KEY)
+    elif damage == 'version':
+        sidecar['version'] = True
+    elif damage == 'wrong_start':
+        entry['started'] = FINISHED
+    elif damage == 'wrong_status':
+        settings[HISTORY_KEY][0]['status'] = 'interrupted'
+    elif damage == 'malformed':
+        entry['status'] = []
+    elif damage == 'orphan':
+        sidecar['entries'][REPORT + '-orphan'] = sidecar['entries'].pop(REPORT)
+    recovered = ValidatorReports()
+    saved = recovered.for_recording('old-link')
+    assert saved.url == REPORT and saved.result is None
+    assert saved.status == ('interrupted' if damage == 'wrong_status' else 'finished')
+    recovered.save(force=True)
+    assert HISTORY_RESULTS_KEY not in settings
+
+
+def test_transitional_ready_row_keeps_link_and_is_reverified(settings):
+    settings[HISTORY_KEY] = [{
+        'url': REPORT, 'started': CREATED, 'status': 'report_ready', 'recording_ids': ['capture'],
+        'assessment': 'no_findings', 'observation_sufficient': True,
+    }]
+    history = ValidatorReports()
+    report = history.for_recording('capture')
+    assert report.status == 'report_pending'
+    assert report.result is None and report.assessment is None and report.observation_sufficient is None
+    history.save(force=True)
+    assert OldValidatorReport(**settings[HISTORY_KEY][0]).status == 'finish_unconfirmed'
+    assert ValidatorReports().for_recording('capture') == report
+
+
+def test_saved_pending_report_reloads_without_contacting_an_unselected_receiver(settings):
+    pending = ValidatorReports()
+    ack = run('finished', protocol_version='3', report_available=True, status='finished', finish_requested=True,
+              finish_reason='run_ended', confirmed_run_end_ms=20_000)
+    pending.refresh(snapshot(None, last=ack), BASE, persist=False)
+    pending.save(force=True)
+
+    fetch = Mock(return_value={'status': 'report_ready', 'assessment': 'inconclusive', 'assessment_version': '18'})
+    restored = ValidatorReports(fetch_report=fetch)
+    restored.refresh(snapshot(None), 'https://different.example', force=True)
+    assert restored._lookup is None and restored.recent()[0].status == 'report_pending'
+    fetch.assert_not_called()
+
+    restored.refresh(snapshot(None), BASE, force=True)
+    restored._lookup[1].result(timeout=2)
+    restored.refresh(snapshot(None), force=True)
+    assert restored.recent()[0].status == 'report_ready'
 
 
 def test_reenrollment_requires_new_samples_and_preserves_each_report(settings):

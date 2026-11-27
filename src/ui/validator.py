@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import ntpath
 import os
+import time
 
 from PySide6.QtCore import QSignalBlocker, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
@@ -14,9 +15,9 @@ from PySide6.QtWidgets import (
 
 from app import config
 from app.validator import enable_validator, is_loopback_url
-from app.validator_reports import report_available, report_url
+from app.validator_reports import report_available, report_url, run_display_status
 from ui import i18n as l10n
-from ui.validator_reports import ValidatorHistory, ValidatorReportStrip, validator_icon
+from ui.validator_reports import ValidatorHistory, ValidatorReportStrip, report_details, report_status, validator_icon
 
 
 SETTINGS_KEY = 'LIVE_VALIDATOR'
@@ -44,6 +45,9 @@ class ValidatorTab(QScrollArea):
         self._current_link = ''
         self._copied_link = ''
         self._rendered_diagnostics = None
+        self._fault_sample_at = float('-inf')
+        self._fault_sample = None
+        self._assessment_display = None
         self._detach_module_receipts = None
 
         self.setWidgetResizable(True)
@@ -85,6 +89,9 @@ class ValidatorTab(QScrollArea):
         self.delivery = self._plain_label()
         self.delivery.setObjectName('dialogHint')
         run_layout.addWidget(self.delivery)
+        self.assessment = self._plain_label()
+        self.assessment.hide()
+        run_layout.addWidget(self.assessment)
         self.report_actions = QWidget()
         link_row = QHBoxLayout(self.report_actions)
         link_row.setContentsMargins(0, 0, 0, 0)
@@ -284,8 +291,10 @@ class ValidatorTab(QScrollArea):
     def refresh(self, *, polling=False):
         visible = self.isVisible() and not self.window().isMinimized()
         diagnostics = not polling or (visible and self.diagnostics_toggle.isChecked())
+        now = time.monotonic()
+        sample_faults = diagnostics or (visible and now - self._fault_sample_at >= 1)
         get_snapshot = getattr(self.controller, 'try_snapshot', None)
-        snapshot = (get_snapshot(diagnostics=diagnostics) if get_snapshot is not None
+        snapshot = (get_snapshot(diagnostics=sample_faults) if get_snapshot is not None
                     else self.controller.snapshot())
         if snapshot is None:
             return False
@@ -297,19 +306,34 @@ class ValidatorTab(QScrollArea):
         state = snapshot['state']
         coverage = snapshot['coverage']
         access = snapshot.get('process_access') or {}
-        if state == 'observing' and (
+        active_id = snapshot.get('active_run_id')
+        run = ((snapshot.get('delivery') or {}).get('runs') or {}).get(active_id, {})
+        legacy = run.get('protocol_version') == '2'
+        if sample_faults:
+            audit = snapshot.get('security_audit') or {}
+            self._fault_sample = (active_id, audit.get('status'), any(
+                gap.get('toMonotonic') is None for gap in access.get('gaps', ())
+            ))
+            self._fault_sample_at = now
+        limited = active_id and state == 'partial' and not legacy
+        if limited:
+            state = 'observing'
+        if legacy and state == 'observing' and (
             access.get('mode') == 'fallback'
             or any(channel.get('status') in ('partial', 'unknown') for channel in coverage.values())
         ):
             state = 'partial'
+        observing = l10n.tr('Observing') if legacy else l10n.tr('Collecting')
         labels = {
             'disabled': (l10n.tr('Off'), l10n.tr('Validator is off'), 'idle'),
             'starting': (l10n.tr('Starting'), l10n.tr('Waiting for administrator confirmation'), 'pending'),
             'waiting_game': (l10n.tr('Waiting for run'), l10n.tr('Waiting for a supported game run'), 'pending'),
-            'observing': (l10n.tr('Observing'), l10n.tr('Observing the current run'), 'active'),
-            'partial': (l10n.tr('Limited'), l10n.tr('Partial coverage'), 'warning'),
+            'observing': (observing, l10n.tr('Observing the current run') if legacy else observing, 'active'),
+            'partial': (l10n.tr('Limited'), l10n.tr('Partial coverage') if legacy else l10n.tr('Observation interrupted'),
+                        'warning'),
             'unsupported': (l10n.tr('Unavailable'), l10n.tr('Unsupported game profile'), 'warning'),
             'stopping': (l10n.tr('Stopping'), l10n.tr('Stopping'), 'idle'),
+            'finalizing': (l10n.tr('Off'), l10n.tr('Observer stopped'), 'pending'),
             'stopped': (l10n.tr('Off'), l10n.tr('Observer stopped'), 'warning'),
         }
         short, detail, tone = labels.get(state, (l10n.tr('Unknown'), l10n.tr('Unknown'), 'warning'))
@@ -322,10 +346,41 @@ class ValidatorTab(QScrollArea):
             'delivery_failed': l10n.tr('Delivery interrupted'),
             'finish_unconfirmed': l10n.tr('Completion is unconfirmed'),
         }
+        delivery_state = snapshot.get('report_delivery')
+        if delivery_state:
+            delivery_label = {'finalizing': l10n.tr('Finalizing'),
+                              'confirmed': l10n.tr('Completion confirmed'),
+                              'unconfirmed': l10n.tr('Completion is unconfirmed')}.get(delivery_state)
+            if delivery_label:
+                detail = f'{detail} · {delivery_label}'
+                if delivery_state == 'unconfirmed':
+                    tone = 'warning'
         error = snapshot['error']
         if error:
             detail = f"{detail} · {error_labels.get(error, l10n.tr('Incomplete observation'))}"
             tone = 'warning'
+        if state == 'observing' and not legacy:
+            issues = []
+            if limited and not error:
+                issues.append(l10n.tr('Observation interrupted'))
+            audit_status, gaps = (self._fault_sample[1:] if self._fault_sample and self._fault_sample[0] == active_id
+                                  else (None, False))
+            if audit_status in ('unavailable', 'cancelled'):
+                issues.append(l10n.tr('Security audit unavailable'))
+            if access.get('mode') in ('fallback', 'stopped'):
+                issues.append(l10n.tr('ETW unavailable'))
+            if gaps:
+                issues.append(l10n.tr('Observation gaps recorded'))
+            if any(channel.get('failed', 0) for channel in coverage.values()):
+                issues.append(l10n.tr('Observation checks failed'))
+            if run.get('loss_count'):
+                issues.append(l10n.tr('Observation data lost'))
+            if run.get('status') in ('retrying', 'failed', 'expired'):
+                issues.append(l10n.tr('Retrying delivery') if run['status'] == 'retrying'
+                              else l10n.tr('Delivery interrupted'))
+            if issues:
+                detail = ' · '.join((str(detail), *map(str, issues)))
+                tone = 'warning'
         caption = l10n.tr('Validator · {p0}', p0=short)
         if self.header_button.accessibleName() != caption:
             self.header_button.setAccessibleName(caption)
@@ -338,12 +393,12 @@ class ValidatorTab(QScrollArea):
             self.header_button.setIcon(validator_icon('dot', color, 10))
 
         if diagnostics:
-            diagnostic_data = (l10n.active_translator().language, coverage, access,
+            diagnostic_data = (l10n.active_translator().language, coverage, access, legacy,
                                snapshot.get('active_run_id'), snapshot.get('process_access_ipc_skipped'),
                                snapshot.get('security_audit'), snapshot.get('last_security_audit'),
                                snapshot.get('security_audit_ipc_skipped'))
             if not polling or diagnostic_data != self._rendered_diagnostics:
-                self._refresh_diagnostics(snapshot, coverage, access)
+                self._refresh_diagnostics(snapshot, coverage, access, legacy=legacy)
                 self._rendered_diagnostics = diagnostic_data
 
         if not polling or visible:
@@ -373,20 +428,24 @@ class ValidatorTab(QScrollArea):
                 self._refresh_recording_report()
         return True
 
-    def _refresh_diagnostics(self, snapshot, coverage, access):
+    def _refresh_diagnostics(self, snapshot, coverage, access, *, legacy=False):
         channel_names = {'processAccess': l10n.tr('Process access'),
                          'environment': l10n.tr('Game environment'),
                          'fileIntegrity': l10n.tr('File integrity')}
         coverage_states = {'active': l10n.tr('Observing'), 'complete': l10n.tr('Complete'),
                            'partial': l10n.tr('Partial coverage'), 'unknown': l10n.tr('Unknown')}
+        collecting = not legacy and (snapshot['state'] == 'observing' or bool(snapshot.get('active_run_id')))
+        if collecting:
+            coverage_states.update(partial=l10n.tr('Collecting'), unknown=l10n.tr('Collecting'))
         coverage_text = [
-            f'{channel_names.get(name, name)}: {coverage_states.get(value.get("status"), l10n.tr("Unknown"))}'
+            f'{channel_names.get(name, name)}: '
+            f'{l10n.tr("Failed") if collecting and value.get("failed") else coverage_states.get(value.get("status"), l10n.tr("Unknown"))}'
             for name, value in coverage.items()
         ]
         if access:
             etw_status = {
                 'healthy': l10n.tr('Observing'),
-                'fallback': l10n.tr('Partial coverage'),
+                'fallback': l10n.tr('Partial coverage') if legacy else l10n.tr('Unavailable'),
                 'stopped': l10n.tr('Off'),
             }
             coverage_text.append(l10n.tr('Local ETW: {p0}', p0=etw_status.get(access.get('mode'), l10n.tr('Unknown'))))
@@ -540,15 +599,33 @@ class ValidatorTab(QScrollArea):
                            'expired': l10n.tr('Observation interrupted'),
                            'finished': l10n.tr('Completion confirmed'), 'failed': l10n.tr('Delivery interrupted')}
         last = next(reversed(runs.values()), {}) if not active_id else {}
-        last_report = next((run for run in reversed(runs.values())
-                            if run.get('finish_requested') and report_available(run)), {}) if not active_id else {}
+        last_report = next((run for run in reversed(runs.values()) if run.get('finish_requested') and (
+            run.get('protocol_version') == '3' or report_available(run)
+        )), {}) if not active_id else {}
+        displayed = current or last_report
+        live = self._reports.live() if self._reports is not None else None
+        assessment_display = (live if not active_id else None, l10n.active_translator().language)
+        if assessment_display != self._assessment_display:
+            self._assessment_display = assessment_display
+            details = report_details(assessment_display[0])
+            self.assessment.setText(report_details(assessment_display[0], detailed=False))
+            self.assessment.setToolTip(details)
+            self.assessment.setAccessibleDescription(details)
+            self.assessment.setVisible(bool(details))
         if not delivery.get('configured'):
             message = l10n.tr('Service not configured; local observation only')
+        elif displayed.get('protocol_version') == '3' and displayed.get('finish_requested'):
+            status = run_display_status(displayed)
+            url = report_url(self._active_base, displayed.get('session_id'), '3')
+            if live is not None and url and live.url == url:
+                status = live.status
+            message = report_status(status)
+            if status == 'finish_pending' and displayed.get('finish_reason') not in (None, 'run_ended'):
+                message = f'{message} · {l10n.tr("Interrupted")}'
+        elif not active_id and live is not None and live.status in ('report_pending', 'report_ready', 'report_saved'):
+            message = report_status(live.status)
         elif last_report:
             status = last_report.get('status')
-            if (status == 'finished' and last_report.get('protocol_version') == '3'
-                    and last_report.get('confirmed_run_end_ms') is None):
-                status = 'expired'
             if status in ('active', 'enrolling'):
                 status = 'finish_pending'
             message = l10n.tr('Last report: {p0}', p0=delivery_states.get(status, l10n.tr('Waiting')))
