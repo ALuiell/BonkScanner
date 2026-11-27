@@ -17,8 +17,24 @@ def enable_validator(controller, base, *, allow_loopback, detach_receipts=None):
     trace('validator_enable_requested')
     options = {}
     module_receiver = None
-    if (allow_loopback and is_loopback_url(base)
-            and os.environ.get('BONKSCANNER_VALIDATOR_CONTINUOUS_TEST') == '1'):
+    local = allow_loopback and is_loopback_url(base)
+    current_requested = local and os.environ.get('BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST') == '1'
+    if current_requested:
+        # The final pilot is one indivisible profile, not a request to
+        # fall back to an older assessor if any prerequisite is absent.
+        required = ('BONKSCANNER_VALIDATOR_CONTINUOUS_TEST',
+                    'BONKSCANNER_VALIDATOR_SCANNER_MODULE_READ_TEST',
+                    'BONKSCANNER_VALIDATOR_SCANNER_HANDLE_TEST')
+        module_receiver = getattr(controller, 'note_scanner_module_lookup', None)
+        if not all(os.environ.get(flag) == '1' for flag in required) or not callable(module_receiver):
+            trace('validator_enable_incompatible_profile')
+            return False, detach_receipts
+        from infra.memory.reader import game_read_handle_snapshot
+        options.update(audit_period=True, audit_period_expected_reads=True, audit_period_explorer_read_use=True,
+                       audit_period_defender_read_use=True, audit_period_wmi_read_use=True, continuous_etw=True,
+                       audit_period_scanner_module_read_use=True, scanner_handle_snapshot=game_read_handle_snapshot,
+                       audit_period_catalogue_read_use=True)
+    elif (local and os.environ.get('BONKSCANNER_VALIDATOR_CONTINUOUS_TEST') == '1'):
         options.update(audit_period=True, audit_period_expected_reads=True, audit_period_explorer_read_use=True,
                        audit_period_defender_read_use=True, audit_period_wmi_read_use=True, continuous_etw=True)
         if os.environ.get('BONKSCANNER_VALIDATOR_SCANNER_MODULE_READ_TEST') == '1':
@@ -29,8 +45,6 @@ def enable_validator(controller, base, *, allow_loopback, detach_receipts=None):
                 and os.environ.get('BONKSCANNER_VALIDATOR_SCANNER_HANDLE_TEST') == '1'):
             from infra.memory.reader import game_read_handle_snapshot
             options['scanner_handle_snapshot'] = game_read_handle_snapshot
-            if os.environ.get('BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST') == '1':
-                options['audit_period_catalogue_read_use'] = True
     if not controller.enable(base, allow_loopback=allow_loopback, protocol_version='3', **options):
         return False, detach_receipts
 

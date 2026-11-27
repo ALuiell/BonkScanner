@@ -373,15 +373,23 @@ class ValidatorUITests(unittest.TestCase):
             self.assertTrue(self.controller.starts[-1][1]['audit_period_catalogue_read_use'])
             for flag in env:
                 with patch.dict(os.environ, {flag: '0'}):
-                    enable_validator(self.controller, 'http://127.0.0.1:1234', allow_loopback=True)
-                    self.assertNotIn('audit_period_catalogue_read_use', self.controller.starts[-1][1])
+                    before = len(self.controller.starts)
+                    accepted, _ = enable_validator(self.controller, 'http://127.0.0.1:1234', allow_loopback=True)
+                    if flag == 'BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST':
+                        self.assertTrue(accepted)
+                        self.assertNotIn('audit_period_catalogue_read_use', self.controller.starts[-1][1])
+                    else:
+                        self.assertFalse(accepted)
+                        self.assertEqual(len(self.controller.starts), before)
             enable_validator(self.controller, 'https://example.com', allow_loopback=True)
             self.assertNotIn('audit_period_catalogue_read_use', self.controller.starts[-1][1])
             enable_validator(self.controller, 'http://127.0.0.1:1234', allow_loopback=False)
             self.assertNotIn('audit_period_catalogue_read_use', self.controller.starts[-1][1])
             with patch.object(self.controller, 'note_scanner_module_lookup', None):
-                enable_validator(self.controller, 'http://127.0.0.1:1234', allow_loopback=True)
-                self.assertNotIn('audit_period_catalogue_read_use', self.controller.starts[-1][1])
+                before = len(self.controller.starts)
+                accepted, _ = enable_validator(self.controller, 'http://127.0.0.1:1234', allow_loopback=True)
+                self.assertFalse(accepted)
+                self.assertEqual(len(self.controller.starts), before)
 
     def test_report_actions_are_visible_without_diagnostics_after_server_ack(self):
         tab = self.tab()
