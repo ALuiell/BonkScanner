@@ -362,11 +362,19 @@ def _report_result(summary, session_id, projection=None):
         grade = assessment.get('quality')
         if grade is not None and grade != projection['eligibility']['quality']:
             return None
-        if assessment.get('reasons'):
+        if assessment.get('reasons') != []:
             return None
         rows = summary.get('channelAssessments')
-        if isinstance(rows, dict) and any(isinstance(row, dict) and row.get('status') == 'finding'
-                                          for row in rows.values()):
+        # The current envelope must contain all three authoritative channel
+        # assessments. Validate their shape and agreement, not a new verdict.
+        if (not isinstance(rows, dict) or set(rows) != set(ACTIVITY_CHANNELS)
+                or any(not isinstance(row, dict) or row.get('status') != 'no_findings'
+                       or not _string_list(row.get('reasons')) for row in rows.values())
+                or not isinstance(rows['processAccess'].get('findings'), list)
+                or not isinstance(rows['fileIntegrity'].get('latest'), list)
+                or not isinstance(rows['fileIntegrity'].get('retainedFindings'), list)
+                or not _count(rows['fileIntegrity'].get('expected'))
+                or not _count(rows['fileIntegrity'].get('matched'))):
             return None
     return result
 

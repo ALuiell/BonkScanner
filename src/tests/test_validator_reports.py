@@ -83,7 +83,12 @@ def v19_payload(session=SESSION, *, outcome='findings', sufficient=True, state='
         'assessment': {'status': outcome, 'reasons': []},
         'sensorQuality': {name: {'level': 'full', 'reason': 'fixture'} for name in
                           ('etw', 'census', 'security4663', 'boundaries', 'files', 'environment')},
-        'channelAssessments': {'fileIntegrity': {'status': 'finding'}},
+        'channelAssessments': {
+            'processAccess': {'status': 'inconclusive', 'reasons': [], 'findings': []},
+            'environment': {'status': 'no_findings', 'reasons': []},
+            'fileIntegrity': {'status': 'finding', 'reasons': [], 'expected': 13,
+                              'matched': 12, 'latest': [], 'retainedFindings': []},
+        },
     }
     summary['sensorQuality']['etw'].update(observationPercent=100.0, longestGapMs=0, gapCount=0,
                                            eventsLost=0, buffersLost=0, recordsDropped=0)
@@ -120,7 +125,8 @@ def favorable_payload():
     projection['activity']['security'].update(writes=0, issues=[], residualScope='none',
                                               unresolvedCurrentReads=0, unresolvedCarriedReads=0)
     projection['eligibility'].update(status='favorable', quality='full')
-    summary['channelAssessments']['fileIntegrity']['status'] = 'no_findings'
+    summary['channelAssessments']['processAccess']['status'] = 'no_findings'
+    summary['channelAssessments']['fileIntegrity'].update(status='no_findings', matched=13)
     return summary, projection
 
 
@@ -418,7 +424,8 @@ def test_v19_consumes_decisions_without_recomputing_from_legacy_assessment_or_le
                                                unresolvedCurrentReads=0, unresolvedCarriedReads=0)
     projection['activity']['exercisedRights'] = []
     projection['observation']['reasons'] = []
-    summary['channelAssessments']['fileIntegrity']['status'] = 'no_findings'
+    summary['channelAssessments']['processAccess']['status'] = 'no_findings'
+    summary['channelAssessments']['fileIntegrity'].update(status='no_findings', matched=13)
     assert _report_result(summary, SESSION, projection)['result']['eligibility']['status'] == 'favorable'
 
 
@@ -1123,6 +1130,46 @@ def test_resumed_lookup_rejects_stale_or_mismatched_results(settings, monkeypatc
     reloaded = ValidatorReports(fetch_report=fetch)
     reloaded.refresh(snapshot(None), resume_base=BASE, force=True)
     assert reloaded._lookup is None and fetch.call_count == 2
+
+
+@pytest.mark.parametrize('damage', [
+    'missing', 'empty', 'one_missing', 'wrong_row', 'contradictory_status',
+    'missing_reasons', 'missing_findings', 'missing_file_details', 'missing_assessment_reasons',
+])
+def test_incomplete_favorable_envelope_is_never_saved_on_ack_recovery(settings, monkeypatch, damage):
+    monkeypatch.setattr('app.validator_reports.REPORT_REFRESH_DELAYS', (0, 0))
+    save_pending_ack(settings)
+    summary, projection = favorable_payload()
+    assert _report_result(summary, SESSION, projection) is not None
+    rows = summary['channelAssessments']
+    if damage == 'missing':
+        del summary['channelAssessments']
+    elif damage == 'empty':
+        summary['channelAssessments'] = {}
+    elif damage == 'one_missing':
+        del rows['environment']
+    elif damage == 'wrong_row':
+        rows['environment'] = []
+    elif damage == 'contradictory_status':
+        rows['processAccess']['status'] = 'inconclusive'
+    elif damage == 'missing_reasons':
+        del rows['environment']['reasons']
+    elif damage == 'missing_findings':
+        del rows['processAccess']['findings']
+    elif damage == 'missing_file_details':
+        del rows['fileIntegrity']['latest']
+    else:
+        del summary['assessment']['reasons']
+    assert _report_result(summary, SESSION, projection) is None
+    fetch = Mock(return_value=_report_result(summary, SESSION, projection))
+    restored = ValidatorReports(fetch_report=fetch)
+    restored.refresh(snapshot(None), resume_base=BASE, force=True)
+    for _ in range(2):
+        restored._lookup.job.result(timeout=2)
+        restored.refresh(snapshot(None), resume_base=BASE, force=True)
+    report, = restored.recent()
+    assert report.status == 'report_unconfirmed' and report.result is None
+    assert ValidatorReports().recent()[0].result is None
 
 
 def test_resumed_lookup_discards_response_after_receiver_changes(settings):
