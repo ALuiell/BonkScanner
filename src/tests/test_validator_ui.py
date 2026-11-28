@@ -1,15 +1,16 @@
 import os
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QPushButton, QTabWidget, QVBoxLayout, QWidget
 
 from app import config
-from app.validator_reports import ValidatorReport
+from app.validator_reports import ValidatorReport, _report_result
 from ui.validator import SETTINGS_KEY, ValidatorTab
 from ui.validator_reports import ValidatorHistory, ValidatorReportStrip, report_details
+from test_validator_reports import BASE, CREATED, FINISHED, REPORT, SESSION, v19_payload
 
 
 class Controller:
@@ -25,6 +26,9 @@ class Controller:
     def enable(self, url, **options):
         self.starts.append((url, options))
         return True
+
+    def note_scanner_module_lookup(self, *_):
+        pass
 
     def disable(self, **options):
         self.stop_options = options
@@ -42,7 +46,7 @@ class ValidatorUITests(unittest.TestCase):
         self.enterContext(patch.object(config, 'user_config', self.settings))
         self.enterContext(patch.object(config, 'update_config', self.save))
         self.enterContext(patch.object(config, 'profile_read_only_reason', return_value=''))
-        self.enterContext(patch.dict(os.environ, {'BONKSCANNER_VALIDATOR_URL': ''}))
+        self.enterContext(patch.dict(os.environ, {'BONKSCANNER_VALIDATOR_URL': '', 'BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST': '1'}))
 
     def save(self, mutate):
         if self.save_success:
@@ -54,6 +58,7 @@ class ValidatorUITests(unittest.TestCase):
         tab = ValidatorTab(self.controller, self.button)
         self.addCleanup(self.button.deleteLater)
         self.addCleanup(tab.deleteLater)
+        self.addCleanup(tab.stop_polling)
         return tab
 
     def test_history_hides_short_and_legacy_interrupted_reports_by_default(self):
@@ -254,8 +259,9 @@ class ValidatorUITests(unittest.TestCase):
         next_tab.start_if_configured()
         self.controller.value['error'] = 'observer_not_started'
         next_tab.start_if_configured()
-        self.assertEqual(self.controller.starts, [('http://127.0.0.1:8765',
-                         {'allow_loopback': True, 'protocol_version': '3'})])
+        self.assertEqual(len(self.controller.starts), 1)
+        self.assertEqual(self.controller.starts[0][0], 'http://127.0.0.1:8765')
+        self.assertTrue(self.controller.starts[0][1]['audit_period_catalogue_read_use'])
         next_tab.refresh()
         self.assertIn('permission was not granted', next_tab.state.text())
         self.assertTrue(next_tab.enable.isEnabled())
@@ -285,13 +291,45 @@ class ValidatorUITests(unittest.TestCase):
         self.assertNotIn(SETTINGS_KEY, self.settings)
         self.assertIn('Invalid service address', tab.settings_feedback.text())
 
+    def test_report_recovery_uses_receiver_consent_without_enabling_controller(self):
+        base = 'http://127.0.0.1:8765'
+        self.settings[SETTINGS_KEY] = {'service_url_v3': base, 'allow_loopback_v3': True}
+        reports = Mock(save_failed=False, live=Mock(return_value=None), recent=Mock(return_value=()))
+        button = QPushButton()
+        tab = ValidatorTab(self.controller, button, reports=reports)
+        self.addCleanup(button.deleteLater)
+        self.addCleanup(tab.deleteLater)
+        self.addCleanup(tab.stop_polling)
+        tab.start_if_configured()
+        tab.refresh()
+        reports.refresh.assert_called_with(self.controller.value, '', resume_base=base)
+
+        with patch.dict(os.environ, {'BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST': '0'}):
+            tab.refresh()
+            reports.refresh.assert_called_with(self.controller.value, '', resume_base='')
+        tab.url.setText('http://127.0.0.1:8766')
+        self.assertFalse(tab.local_test.isChecked())
+        tab.refresh()
+        reports.refresh.assert_called_with(self.controller.value, '', resume_base='')
+        tab.url.setText(base)
+        tab.local_test.setChecked(True)
+        tab.refresh()
+        reports.refresh.assert_called_with(self.controller.value, '', resume_base=base)
+        self.assertEqual(self.controller.starts, [])
+
     def test_launch_endpoint_overrides_saved_v3_service_without_persisting_settings(self):
         self.settings[SETTINGS_KEY] = {'service_url_v3': 'https://existing.example', 'autostart': False}
         with patch.dict(os.environ, {'BONKSCANNER_VALIDATOR_URL': 'http://127.0.0.1:8043'}):
             tab = self.tab()
+            self.assertEqual(tab.url.text(), 'http://127.0.0.1:8043')
+            self.assertFalse(tab.local_test.isChecked())
             tab._enable()
-        self.assertEqual(self.controller.starts, [('http://127.0.0.1:8043',
-                         {'allow_loopback': True, 'protocol_version': '3'})])
+            self.assertEqual(self.controller.starts, [])
+            tab.local_test.setChecked(True)
+            tab._enable()
+        self.assertEqual(len(self.controller.starts), 1)
+        self.assertEqual(self.controller.starts[0][0], 'http://127.0.0.1:8043')
+        self.assertTrue(self.controller.starts[0][1]['audit_period_catalogue_read_use'])
         self.assertEqual(self.settings[SETTINGS_KEY], {'service_url_v3': 'https://existing.example',
                                                       'autostart': False})
         current = {'session_id': 'current-id', 'status': 'active', 'protocol_version': '3',
@@ -314,78 +352,111 @@ class ValidatorUITests(unittest.TestCase):
             self.assertEqual(tab.url.text(), '')
             self.assertFalse(tab.local_test.isChecked())
             tab._enable()
-        self.assertEqual(self.controller.starts, [('', {'allow_loopback': False, 'protocol_version': '3'})])
+        self.assertEqual(self.controller.starts, [])
+        self.assertIn('local test opt-in and loopback consent', tab.state.text())
 
-    def test_continuous_test_requires_an_allowed_loopback_endpoint(self):
-        with patch.dict(os.environ, {'BONKSCANNER_VALIDATOR_URL': 'http://127.0.0.1:18073',
-                                     'BONKSCANNER_VALIDATOR_CONTINUOUS_TEST': '1'}):
-            tab = self.tab()
-            tab._enable()
-            tab.local_test.setChecked(False)
-            tab._enable()
-            tab.local_test.setChecked(True)
-            tab.url.setText('https://validator.example')
-            tab._enable()
-        self.assertEqual(self.controller.starts, [
-            ('http://127.0.0.1:18073', {'allow_loopback': True, 'protocol_version': '3',
-                                       'audit_period': True, 'audit_period_expected_reads': True,
-                                       'audit_period_explorer_read_use': True, 'audit_period_defender_read_use': True,
-                                       'audit_period_wmi_read_use': True, 'continuous_etw': True}),
-            ('http://127.0.0.1:18073', {'allow_loopback': False, 'protocol_version': '3'}),
-            ('https://validator.example', {'allow_loopback': True, 'protocol_version': '3'}),
-        ])
+    def test_current_profile_requires_opt_in_and_explicit_loopback_consent(self):
+        tab = self.tab()
+        tab.url.setText('http://127.0.0.1:18073')
+        tab.enable.click()
+        self.assertIn('local test opt-in and loopback consent', tab.state.text())
+        self.assertEqual(self.controller.starts, [])
+        tab.local_test.setChecked(True)
+        with patch.dict(os.environ, {'BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST': '0',
+                                     'BONKSCANNER_VALIDATOR_CONTINUOUS_TEST': '1',
+                                     'BONKSCANNER_VALIDATOR_SCANNER_MODULE_READ_TEST': '1',
+                                     'BONKSCANNER_VALIDATOR_SCANNER_HANDLE_TEST': '1'}):
+            tab.enable.click()
+        self.assertEqual(self.controller.starts, [])
+        for url in ('https://validator.example', 'https://localhost:18073'):
+            tab.url.setText(url)
+            tab.enable.click()
+        self.assertEqual(self.controller.starts, [])
+        self.assertIn('local test opt-in and loopback consent', tab.state.text())
 
     def test_scanner_module_receipts_attach_only_for_the_opt_in_loopback_mode(self):
-        def receive(*_):
-            pass
-
-        with (
-            patch.object(self.controller, 'note_scanner_module_lookup', receive, create=True),
-            patch.dict(os.environ, {'BONKSCANNER_VALIDATOR_URL': 'http://127.0.0.1:18076',
-                                    'BONKSCANNER_VALIDATOR_CONTINUOUS_TEST': '1',
-                                    'BONKSCANNER_VALIDATOR_SCANNER_MODULE_READ_TEST': '1',
-                                    'BONKSCANNER_VALIDATOR_SCANNER_HANDLE_TEST': '1'}),
-            patch('infra.memory.reader.set_game_module_lookup_receiver') as attach,
-        ):
+        with patch('infra.memory.reader.set_game_module_lookup_receiver') as attach:
             tab = self.tab()
+            tab.url.setText('http://127.0.0.1:18076')
+            tab.local_test.setChecked(True)
             tab._enable()
-            self.assertTrue(self.controller.starts[-1][1]['audit_period_scanner_module_read_use'])
-            self.assertTrue(callable(self.controller.starts[-1][1]['scanner_handle_snapshot']))
-            attach.assert_called_once_with(receive)
+            attach.assert_called_once_with(self.controller.note_scanner_module_lookup)
             tab._disable()
             attach.return_value.assert_called_once_with()
             tab.url.setText('https://validator.example')
             tab._enable()
-            self.assertNotIn('audit_period_scanner_module_read_use', self.controller.starts[-1][1])
-            self.assertNotIn('scanner_handle_snapshot', self.controller.starts[-1][1])
+            self.assertEqual(len(self.controller.starts), 1)
             attach.assert_called_once()
 
     def test_catalogue_read_opt_in_requires_full_local_scanner_route(self):
-        from app.validator import enable_validator
-        env = {'BONKSCANNER_VALIDATOR_CONTINUOUS_TEST': '1',
-               'BONKSCANNER_VALIDATOR_SCANNER_MODULE_READ_TEST': '1',
-               'BONKSCANNER_VALIDATOR_SCANNER_HANDLE_TEST': '1',
-               'BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST': '1'}
-        with patch.object(self.controller, 'note_scanner_module_lookup', lambda *_: None, create=True), \
-                patch('infra.memory.reader.set_game_module_lookup_receiver'), \
-                patch.dict(os.environ, env, clear=True):
-            enable_validator(self.controller, 'http://127.0.0.1:1234', allow_loopback=True)
-            self.assertTrue(self.controller.starts[-1][1]['audit_period_catalogue_read_use'])
-            for flag in env:
-                with patch.dict(os.environ, {flag: '0'}):
-                    enable_validator(self.controller, 'http://127.0.0.1:1234', allow_loopback=True)
-                    self.assertNotIn('audit_period_catalogue_read_use', self.controller.starts[-1][1])
-            enable_validator(self.controller, 'https://example.com', allow_loopback=True)
-            self.assertNotIn('audit_period_catalogue_read_use', self.controller.starts[-1][1])
-            enable_validator(self.controller, 'http://127.0.0.1:1234', allow_loopback=False)
-            self.assertNotIn('audit_period_catalogue_read_use', self.controller.starts[-1][1])
-            with patch.object(self.controller, 'note_scanner_module_lookup', None):
-                enable_validator(self.controller, 'http://127.0.0.1:1234', allow_loopback=True)
-                self.assertNotIn('audit_period_catalogue_read_use', self.controller.starts[-1][1])
+        from infra.memory.reader import game_read_handle_snapshot
+
+        with patch.dict(os.environ, {'BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST': '1'}, clear=True):
+            tab = self.tab()
+            tab.url.setText('http://127.0.0.1:1234')
+            tab.local_test.setChecked(True)
+            tab.enable.click()
+        self.assertEqual(self.controller.starts, [('http://127.0.0.1:1234', {
+            'allow_loopback': True, 'protocol_version': '3', 'audit_period': True,
+            'audit_period_expected_reads': True, 'audit_period_explorer_read_use': True,
+            'audit_period_defender_read_use': True, 'audit_period_wmi_read_use': True,
+            'continuous_etw': True, 'audit_period_scanner_module_read_use': True,
+            'scanner_handle_snapshot': game_read_handle_snapshot, 'audit_period_catalogue_read_use': True,
+        })])
+        self.assertNotIn('required local test profile', tab.state.text())
+
+    def test_incompatible_profile_is_visible_for_manual_and_autostart_refusal(self):
+        message = 'Installed Validator does not support the required local test profile.'
+        self.settings[SETTINGS_KEY] = {
+            'service_url_v3': 'http://127.0.0.1:18076', 'allow_loopback_v3': True, 'autostart': True,
+        }
+        with patch.object(self.controller, 'note_scanner_module_lookup', None):
+            self.tab().start_if_configured()
+            self.assertIn(message, self.button.toolTip())
+        with patch.object(self.controller, 'enable', lambda base, *, allow_loopback: self.fail('must fail closed')):
+            tab = self.tab()
+            tab.enable.click()
+            self.assertIn(message, tab.state.text())
+            self.assertEqual(self.button.property('tone'), 'warning')
+        self.assertEqual(self.controller.starts, [])
+
+    def test_receiver_profile_refusal_is_visible_without_claiming_a_report(self):
+        tab = self.tab()
+        run = {'protocol_version': '3', 'status': 'failed', 'failure_reason': 'incompatible_profile',
+               'report_available': False, 'finish_requested': True}
+        self.controller.value.update(
+            state='observing', enabled=True, active_run_id='current',
+            delivery={'configured': True, 'runs': {'current': run}},
+        )
+        tab.refresh()
+        message = 'Receiver does not support the required Validator profile.'
+        self.assertIn(message, tab.state.text())
+        self.assertFalse(tab.copy_link.isEnabled())
+        self.controller.value.update(state='stopped', enabled=False, active_run_id=None, error='incompatible_profile')
+        tab.refresh()
+        self.assertIn(message, tab.delivery.text())
+        self.assertFalse(tab.open_report.isEnabled())
+
+    def test_archived_report_has_distinct_label_and_no_online_actions(self):
+        report = ValidatorReport(f'{BASE}/v2/sessions/old', CREATED, 'finished',
+                                 assessment='no_findings', archived=True)
+        history = ValidatorHistory()
+        self.addCleanup(history.deleteLater)
+        history.update_reports((report,))
+        row = history._rows[report.url]
+        self.assertEqual(row._status.text(), 'Archived report')
+        self.assertTrue(row._cells[-1].isHidden())
+        strip = ValidatorReportStrip(lambda: report)
+        self.addCleanup(strip.deleteLater)
+        strip.update_report(report)
+        self.assertEqual(strip._status.text(), 'Archived report')
+        self.assertTrue(strip.action.isHidden())
+        self.assertNotIn('No findings', strip.toolTip())
 
     def test_report_actions_are_visible_without_diagnostics_after_server_ack(self):
         tab = self.tab()
-        tab.url.setText('https://validator.example/base/')
+        tab.url.setText('http://127.0.0.1:8765/base/')
+        tab.local_test.setChecked(True)
         tab._enable()
         runs = {
             'current': {'session_id': 'current-id', 'status': 'active', 'finish_requested': False,
@@ -414,7 +485,7 @@ class ValidatorUITests(unittest.TestCase):
         with patch('ui.validator.QDesktopServices.openUrl') as open_url:
             tab.open_report.click()
             self.assertEqual(open_url.call_args.args[0].toString(),
-                             'https://validator.example/base/reports/current-id')
+                             'http://127.0.0.1:8765/base/reports/current-id')
             open_url.reset_mock()
             self.controller.value['active_run_id'] = 'next'
             tab.open_report.click()
@@ -425,7 +496,7 @@ class ValidatorUITests(unittest.TestCase):
         with patch('ui.validator.QApplication.clipboard') as clipboard:
             tab.copy_link.click()
             clipboard.return_value.setText.assert_called_once_with(
-                'https://validator.example/base/reports/current-id'
+                'http://127.0.0.1:8765/base/reports/current-id'
             )
             clipboard.reset_mock()
             self.controller.value['active_run_id'] = 'next'
@@ -439,17 +510,17 @@ class ValidatorUITests(unittest.TestCase):
     def test_completed_run_delivery_remains_visible_without_copy_action(self):
         tab = self.tab()
         self.controller.value['delivery'] = {'configured': True, 'runs': {'ended': {
-            'session_id': 'old-id', 'status': 'finish_unconfirmed', 'finish_requested': True,
+            'session_id': 'old-id', 'status': 'finish_unconfirmed', 'finish_requested': True, 'protocol_version': '3',
         }}}
         tab.refresh()
-        self.assertIn('Last report', tab.delivery.text())
         self.assertIn('unconfirmed', tab.delivery.text())
         self.assertFalse(tab.copy_link.isEnabled())
 
     def test_v3_finish_ack_without_run_end_does_not_claim_completion(self):
         tab = self.tab()
         run = {'session_id': 'ended', 'status': 'finished', 'finish_requested': True,
-               'protocol_version': '3', 'report_available': True, 'confirmed_run_end_ms': None}
+               'protocol_version': '3', 'report_available': True, 'confirmed_run_end_ms': None,
+               'finish_acknowledged': True, 'last_ack': FINISHED}
         self.controller.value['delivery'] = {'configured': True, 'runs': {'ended': run}}
         tab.refresh()
         self.assertIn('Interrupted', tab.delivery.text())
@@ -461,37 +532,37 @@ class ValidatorUITests(unittest.TestCase):
         self.assertEqual('Report unavailable', tab.delivery.text())
 
     def test_authoritative_details_agree_across_card_history_and_recording(self):
-        accepted = ValidatorReport(
-            'https://validator.example/reports/session', '2026-11-26T17:21:02Z', 'report_ready',
-            assessment='inconclusive', sensor_quality=(('etw', 'minor_gaps'),),
-            activity=(('processAccess', 'review'),), observation_sufficient=True,
-        )
-        reports = SimpleNamespace(refresh=lambda *_: None, live=lambda: accepted,
+        summary, projection = v19_payload(outcome='inconclusive')
+        summary['sensorQuality']['etw']['level'] = 'minor_gaps'
+        projection['observation']['channels']['etw']['level'] = 'minor_gaps'
+        accepted = ValidatorReport(REPORT, CREATED, **_report_result(summary, SESSION, projection))
+        reports = SimpleNamespace(refresh=lambda *_, **__: None, live=lambda: accepted,
                                   recent=lambda *_: (accepted,), save_failed=False)
         tab = ValidatorTab(self.controller, QPushButton(), reports=reports)
         self.addCleanup(tab.deleteLater)
-        tab._active_base = 'https://validator.example'
+        tab._active_base = BASE
         self.controller.value['delivery'] = {'configured': True, 'runs': {'ended': {
-            'session_id': 'session', 'status': 'finished', 'finish_requested': True,
+            'session_id': SESSION, 'status': 'finished', 'finish_requested': True,
             'protocol_version': '3', 'report_available': True, 'confirmed_run_end_ms': 15_000,
+            'finish_acknowledged': True, 'last_ack': FINISHED,
         }}}
         tab.refresh()
         self.assertEqual('Report ready', tab.delivery.text())
         summary = tab.assessment.text()
         self.assertIn('Server assessment: Inconclusive', summary)
-        self.assertNotIn('Eligibility:', summary)
-        self.assertIn('ETW: Minor gaps', summary)
-        self.assertIn('Material activity requires review', summary)
+        self.assertIn('Eligibility: Not favorable', summary)
+        self.assertIn('ETW: Minor gaps', report_details(accepted))
+        self.assertIn('Material activity requires review', report_details(accepted))
 
         strip = ValidatorReportStrip(lambda: accepted)
         self.addCleanup(strip.deleteLater)
         strip.update_report(accepted)
         self.assertEqual('Report ready', strip._status.text())
-        self.assertEqual(summary, strip._status.accessibleDescription())
+        self.assertEqual(report_details(accepted), strip._status.accessibleDescription())
         tab._history.update_reports((accepted,))
         row = tab._history._rows[accepted.url]
         self.assertEqual('Report ready', row._status.text())
-        self.assertEqual(summary, row._status.accessibleDescription())
+        self.assertEqual(report_details(accepted), row._status.accessibleDescription())
 
     def test_projection_details_keep_server_decision_and_distinct_rights(self):
         projection = {
@@ -524,7 +595,7 @@ class ValidatorUITests(unittest.TestCase):
 
     def test_report_process_access_separates_negotiation_from_local_etw(self):
         tab = self.tab()
-        run = {'status': 'enrolling', 'direct_open_negotiated': None,
+        run = {'status': 'enrolling', 'protocol_version': '3', 'direct_open_negotiated': None,
                'direct_open_available': False}
         self.controller.value.update(state='observing', enabled=True, active_run_id='run',
                                      process_access={'mode': 'healthy'},
@@ -544,7 +615,6 @@ class ValidatorUITests(unittest.TestCase):
         run.update(status='finished', session_id='closed', finish_requested=True, direct_open_available=False)
         self.controller.value.update(enabled=False, active_run_id=None)
         tab.refresh()
-        self.assertIn('Last report', tab.delivery.text())
         self.assertIn('pending or unavailable', tab.report_access.text())
 
     def test_security_audit_current_and_completed_results_are_local_and_distinct(self):

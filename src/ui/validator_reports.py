@@ -51,11 +51,12 @@ def validator_icon(kind, color, size=14):
     return QIcon(pixmap)
 
 
-def report_status(status, *, legacy=False):
+def report_status(status):
     return {
-        'active': l10n.tr('Observing') if legacy else l10n.tr('Collecting'),
-        'retrying': l10n.tr('Retrying delivery') if legacy else l10n.tr('Collecting'),
-        'finish_pending': l10n.tr('Sending final data') if legacy else l10n.tr('Finalizing'),
+        'archived': l10n.tr('Archived report'),
+        'active': l10n.tr('Collecting'),
+        'retrying': l10n.tr('Collecting'),
+        'finish_pending': l10n.tr('Finalizing'),
         'report_pending': l10n.tr('Finalizing'),
         'finish_unconfirmed': l10n.tr('Completion is unconfirmed'),
         'finished': l10n.tr('Completion confirmed'),
@@ -101,18 +102,9 @@ def report_details(report, *, detailed=True):
     result = report.result
     historical = report.status == 'report_saved'
     lines = [l10n.tr('Current report availability is unverified.')] if historical else []
-    if result:
-        lines.append(_result_details(result, channels, levels, outcomes, activity, detailed=detailed))
-        return '\n'.join(map(str, lines))
-    if report.status not in ('report_ready', 'report_saved') or report.assessment not in outcomes:
+    if report.archived or not result:
         return ''
-    lines.append(l10n.tr('Server assessment: {p0}', p0=outcomes[report.assessment]))
-    if report.sensor_quality:
-        quality = ' · '.join(f'{channels[channel]}: {levels[value]}' for channel, value in report.sensor_quality)
-        lines.append(l10n.tr('Observation quality: {p0}', p0=quality))
-    if report.activity:
-        detected = ' · '.join(f'{channels[channel]}: {activity[value]}' for channel, value in report.activity)
-        lines.append(l10n.tr('Activity: {p0}', p0=detected))
+    lines.append(_result_details(result, channels, levels, outcomes, activity, detailed=detailed))
     return '\n'.join(map(str, lines))
 
 
@@ -288,20 +280,19 @@ class ValidatorReportStrip(QFrame):
         self.hide()
 
     def update_report(self, report, fallback=None, *, last=False):
-        legacy = bool(report and '/v2/sessions/' in report.url)
-        label = fallback if report is None else report_status(report.status, legacy=legacy)
+        label = fallback if report is None else report_status('archived' if report.archived else report.status)
         detail = label
         if report and last:
             detail = l10n.tr('Last report: {p0}', p0=label)
-            if report.status == 'finished':
+            if report.status == 'finished' and not report.archived:
                 label = l10n.tr('Last report')
         partial = bool(report and report.partial)
         warning = bool(report and _warning(report))
-        if report and report.status == 'finished' and partial and not self._copy:
+        if report and report.status == 'finished' and partial and not self._copy and not report.archived:
             label = l10n.tr('Partial coverage')
             detail = label
             warning = True
-        url = report.url if report is not None else ''
+        url = report.url if report is not None and not report.archived else ''
         summary = report_details(report)
         display = (str(label) if label is not None else '', str(detail), url, partial, warning, summary)
         if display == self._display:
@@ -321,7 +312,7 @@ class ValidatorReportStrip(QFrame):
         l10n.display(self._status, 'setText', label)
         self._status.setStyleSheet(f'color: {color}; background: transparent;')
         detail = str(detail)
-        if report and report.status == 'retrying' and not legacy:
+        if report and report.status == 'retrying':
             detail = f'{detail} · {l10n.tr("Retrying delivery")}'
         if partial and detail != str(l10n.tr('Partial coverage')):
             detail = f'{detail} · {l10n.tr("Partial coverage")}'
@@ -332,7 +323,7 @@ class ValidatorReportStrip(QFrame):
     def _activate(self):
         displayed = self._url
         report = self._current_report()
-        if not displayed or report is None or report.url != displayed:
+        if not displayed or report is None or report.archived or report.url != displayed:
             return
         if self._copy:
             QApplication.clipboard().setText(displayed)
@@ -460,7 +451,8 @@ class _ReportRow(QFrame):
         self._kills.setText(locale.toString(report.kills) if report.kills is not None else '—')
         started = datetime.fromisoformat(report.started)
         self._date.setText(locale.toString(QDateTime(started.astimezone()), 'dd MMM · HH:mm'))
-        status = report_status(report.status, legacy='/v2/sessions/' in report.url)
+        status = report_status('archived' if report.archived else report.status)
+        self._cells[-1].setVisible(not report.archived)
         l10n.display(self._status, 'setText', status)
         color = '#DFB773' if _warning(report) else '#8DBDE6'
         self._dot.setPixmap(validator_icon('dot', color, 8).pixmap(self._dot.size()))

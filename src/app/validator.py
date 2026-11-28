@@ -1,5 +1,6 @@
 """Optional integration with the independently maintained Validator package."""
 
+import inspect
 import os
 from urllib.parse import urlsplit
 
@@ -8,40 +9,48 @@ from infra.scenario_trace import trace
 
 def is_loopback_url(url):
     try:
-        return urlsplit(url).hostname in ('127.0.0.1', 'localhost', '::1')
+        endpoint = urlsplit(url)
+        return endpoint.scheme == 'http' and endpoint.hostname in ('127.0.0.1', 'localhost', '::1')
     except ValueError:
         return False
 
 
+def local_receiver_consented(base, *, allow_loopback):
+    return (allow_loopback is True and is_loopback_url(base)
+            and os.environ.get('BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST') == '1')
+
+
 def enable_validator(controller, base, *, allow_loopback, detach_receipts=None):
     trace('validator_enable_requested')
-    options = {}
-    module_receiver = None
-    if (allow_loopback and is_loopback_url(base)
-            and os.environ.get('BONKSCANNER_VALIDATOR_CONTINUOUS_TEST') == '1'):
-        options.update(audit_period=True, audit_period_expected_reads=True, audit_period_explorer_read_use=True,
-                       audit_period_defender_read_use=True, audit_period_wmi_read_use=True, continuous_etw=True)
-        if os.environ.get('BONKSCANNER_VALIDATOR_SCANNER_MODULE_READ_TEST') == '1':
-            module_receiver = getattr(controller, 'note_scanner_module_lookup', None)
-            if callable(module_receiver):
-                options['audit_period_scanner_module_read_use'] = True
-        if (options.get('audit_period_scanner_module_read_use')
-                and os.environ.get('BONKSCANNER_VALIDATOR_SCANNER_HANDLE_TEST') == '1'):
-            from infra.memory.reader import game_read_handle_snapshot
-            options['scanner_handle_snapshot'] = game_read_handle_snapshot
-            if os.environ.get('BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST') == '1':
-                options['audit_period_catalogue_read_use'] = True
-    if not controller.enable(base, allow_loopback=allow_loopback, protocol_version='3', **options):
-        return False, detach_receipts
+    if not local_receiver_consented(base, allow_loopback=allow_loopback):
+        trace('validator_enable_local_opt_in_required')
+        return False, detach_receipts, 'local_opt_in_required'
+
+    from infra.memory.reader import game_read_handle_snapshot, set_game_module_lookup_receiver
+
+    module_receiver = getattr(controller, 'note_scanner_module_lookup', None)
+    options = dict(
+        allow_loopback=allow_loopback, protocol_version='3',
+        audit_period=True, audit_period_expected_reads=True, audit_period_explorer_read_use=True,
+        audit_period_defender_read_use=True, audit_period_wmi_read_use=True, continuous_etw=True,
+        audit_period_scanner_module_read_use=True, scanner_handle_snapshot=game_read_handle_snapshot,
+        audit_period_catalogue_read_use=True,
+    )
+    try:
+        inspect.signature(controller.enable).bind(base, **options)
+    except (TypeError, ValueError):
+        module_receiver = None
+    if not callable(module_receiver):
+        trace('validator_enable_incompatible_profile')
+        return False, detach_receipts, 'incompatible_profile'
+    if not controller.enable(base, **options):
+        return False, detach_receipts, None
 
     if detach_receipts is not None:
         detach_receipts()
-    detach_receipts = None
-    if 'audit_period_scanner_module_read_use' in options:
-        from infra.memory.reader import set_game_module_lookup_receiver
-        detach_receipts = set_game_module_lookup_receiver(module_receiver)
+    detach_receipts = set_game_module_lookup_receiver(module_receiver)
     trace('validator_enable_accepted')
-    return True, detach_receipts
+    return True, detach_receipts, None
 
 
 def create_validator_controller():
