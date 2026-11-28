@@ -1,4 +1,9 @@
 {
+  "app.fb5b099e2b69a218": "Le récepteur ne prend pas en charge le profil Validator requis.",
+  "app.207e22291bd7c4f2": "Validator nécessite l’activation du test local et l’autorisation de la connexion en boucle locale.",
+  "app.3b934e152c93717f": "Le Validator installé ne prend pas en charge le profil de test local requis.",
+  "app.19c288ea2e6f7d00": "Impossible de démarrer Validator.",
+  "app.9ed220aa51ff0cef": "Rapport archivé",
   "app.aa5725a62e91489e": "Évaluation enregistrée",
   "app.bd2ecb84ddc61d0c": "La disponibilité actuelle du rapport n’a pas été vérifiée.",
   "app.5cccbac8356199c4": "Pertes External Access avant la liaison à la partie : {p0}",

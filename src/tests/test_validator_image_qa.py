@@ -11,7 +11,7 @@ from infra import validator_image_qa as qa
 
 
 def test_gating_requires_exact_switch_frozen_windows_and_explicit_opt_in():
-    env = {"BONKSCANNER_VALIDATOR_CONTINUOUS_TEST": "1"}
+    env = {"BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST": "1"}
     assert qa.allowed([qa.OPTION], env, True, "nt")
     assert qa.allowed([qa.CHILD], env, True, "nt")
     assert not qa.allowed([qa.OPTION, "--target", "123"], env, True, "nt")

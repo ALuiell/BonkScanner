@@ -29,7 +29,7 @@ TIMEOUT = 20.0  # Fresh onefile extraction can take several seconds.
 
 def allowed(argv, environ, frozen, platform):
     return (platform == "nt" and frozen is True
-            and environ.get("BONKSCANNER_VALIDATOR_CONTINUOUS_TEST") == "1"
+            and environ.get("BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST") == "1"
             and argv in ([OPTION], [CHILD]))
 
 

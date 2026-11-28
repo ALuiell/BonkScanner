@@ -1,4 +1,9 @@
 {
+  "app.fb5b099e2b69a218": "O receptor não oferece suporte ao perfil do Validator exigido.",
+  "app.207e22291bd7c4f2": "O Validator requer a ativação do teste local e a autorização da conexão de loopback.",
+  "app.3b934e152c93717f": "O Validator instalado não oferece suporte ao perfil de teste local exigido.",
+  "app.19c288ea2e6f7d00": "Não foi possível iniciar o Validator.",
+  "app.9ed220aa51ff0cef": "Relatório arquivado",
   "app.aa5725a62e91489e": "Avaliação guardada",
   "app.bd2ecb84ddc61d0c": "A disponibilidade atual do relatório não foi verificada.",
   "app.5cccbac8356199c4": "Perdas de External Access antes da associação à partida: {p0}",

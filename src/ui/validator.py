@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from app import config
-from app.validator import enable_validator, is_loopback_url
+from app.validator import enable_validator
 from app.validator_reports import report_available, report_url, run_display_status
 from ui import i18n as l10n
 from ui.validator_reports import ValidatorHistory, ValidatorReportStrip, report_details, report_status, validator_icon
@@ -42,6 +42,7 @@ class ValidatorTab(QScrollArea):
         self._refresh_recording_report = None
         self._startup_checked = False
         self._active_base = ''
+        self._activation_error = None
         self._current_link = ''
         self._copied_link = ''
         self._rendered_diagnostics = None
@@ -179,15 +180,13 @@ class ValidatorTab(QScrollArea):
         env_url = os.environ.get('BONKSCANNER_VALIDATOR_URL', '')
         saved_url = env_url or (stored_url if isinstance(stored_url, str) else '')
         self.url = QLineEdit(saved_url)
-        self.url.setPlaceholderText('https://…')
+        self.url.setPlaceholderText('http://127.0.0.1:…')
         url_label.setBuddy(self.url)
         layout.addWidget(self.url)
         self.local_test = l10n.localized(QCheckBox, l10n.tr('Allow a local test receiver'))
-        if env_url:
-            allow_loopback = is_loopback_url(env_url)
-        else:
-            allow_loopback = isinstance(stored_url, str) and settings.get('allow_loopback_v3') is True
-        self.local_test.setChecked(allow_loopback)
+        self.local_test.setChecked(
+            isinstance(stored_url, str) and saved_url == stored_url and settings.get('allow_loopback_v3') is True
+        )
         layout.addWidget(self.local_test)
         self.save_service = l10n.localized(QPushButton, l10n.tr('Save service settings'))
         self.save_service.clicked.connect(self._save_service)
@@ -240,9 +239,10 @@ class ValidatorTab(QScrollArea):
     def _enable(self):
         self.refresh()
         base, allow_loopback = self._endpoint()
-        enabled, self._detach_module_receipts = enable_validator(
+        enabled, self._detach_module_receipts, refusal = enable_validator(
             self.controller, base, allow_loopback=allow_loopback, detach_receipts=self._detach_module_receipts,
         )
+        self._activation_error = None if enabled else refusal or 'activation_failed'
         if enabled:
             self._active_base = base
         self.refresh()
@@ -308,29 +308,22 @@ class ValidatorTab(QScrollArea):
         access = snapshot.get('process_access') or {}
         active_id = snapshot.get('active_run_id')
         run = ((snapshot.get('delivery') or {}).get('runs') or {}).get(active_id, {})
-        legacy = run.get('protocol_version') == '2'
         if sample_faults:
             audit = snapshot.get('security_audit') or {}
             self._fault_sample = (active_id, audit.get('status'), any(
                 gap.get('toMonotonic') is None for gap in access.get('gaps', ())
             ))
             self._fault_sample_at = now
-        limited = active_id and state == 'partial' and not legacy
+        limited = active_id and state == 'partial'
         if limited:
             state = 'observing'
-        if legacy and state == 'observing' and (
-            access.get('mode') == 'fallback'
-            or any(channel.get('status') in ('partial', 'unknown') for channel in coverage.values())
-        ):
-            state = 'partial'
-        observing = l10n.tr('Observing') if legacy else l10n.tr('Collecting')
+        observing = l10n.tr('Collecting')
         labels = {
             'disabled': (l10n.tr('Off'), l10n.tr('Validator is off'), 'idle'),
             'starting': (l10n.tr('Starting'), l10n.tr('Waiting for administrator confirmation'), 'pending'),
             'waiting_game': (l10n.tr('Waiting for run'), l10n.tr('Waiting for a supported game run'), 'pending'),
-            'observing': (observing, l10n.tr('Observing the current run') if legacy else observing, 'active'),
-            'partial': (l10n.tr('Limited'), l10n.tr('Partial coverage') if legacy else l10n.tr('Observation interrupted'),
-                        'warning'),
+            'observing': (observing, observing, 'active'),
+            'partial': (l10n.tr('Limited'), l10n.tr('Observation interrupted'), 'warning'),
             'unsupported': (l10n.tr('Unavailable'), l10n.tr('Unsupported game profile'), 'warning'),
             'stopping': (l10n.tr('Stopping'), l10n.tr('Stopping'), 'idle'),
             'finalizing': (l10n.tr('Off'), l10n.tr('Observer stopped'), 'pending'),
@@ -338,6 +331,12 @@ class ValidatorTab(QScrollArea):
         }
         short, detail, tone = labels.get(state, (l10n.tr('Unknown'), l10n.tr('Unknown'), 'warning'))
         error_labels = {
+            'local_opt_in_required': l10n.tr('Validator requires local test opt-in and loopback consent.'),
+            'incompatible_profile': l10n.tr('Installed Validator does not support the required local test profile.'),
+            'incompatible_receiver': l10n.tr('Receiver does not support the required Validator profile.'),
+            'security_period_unavailable': l10n.tr('Security audit unavailable'),
+            'invalid_payload': l10n.tr('Delivery interrupted'),
+            'activation_failed': l10n.tr('Validator could not start.'),
             'invalid_service_url': l10n.tr('Invalid service address'),
             'queue_capacity': l10n.tr('Queue capacity reached'),
             'ipc_queue_capacity': l10n.tr('Observation interrupted: local queue capacity reached'),
@@ -355,11 +354,17 @@ class ValidatorTab(QScrollArea):
                 detail = f'{detail} · {delivery_label}'
                 if delivery_state == 'unconfirmed':
                     tone = 'warning'
-        error = snapshot['error']
+        error = (self._activation_error if self._activation_error in ('local_opt_in_required', 'incompatible_profile')
+                 else snapshot['error'] or self._activation_error)
+        if self._activation_error is None and (
+                error == 'incompatible_profile' or run.get('failure_reason') == 'incompatible_profile'):
+            error = 'incompatible_receiver'
         if error:
+            if self._activation_error and state == 'disabled':
+                short = l10n.tr('Unavailable')
             detail = f"{detail} · {error_labels.get(error, l10n.tr('Incomplete observation'))}"
             tone = 'warning'
-        if state == 'observing' and not legacy:
+        if state == 'observing':
             issues = []
             if limited and not error:
                 issues.append(l10n.tr('Observation interrupted'))
@@ -393,12 +398,12 @@ class ValidatorTab(QScrollArea):
             self.header_button.setIcon(validator_icon('dot', color, 10))
 
         if diagnostics:
-            diagnostic_data = (l10n.active_translator().language, coverage, access, legacy,
+            diagnostic_data = (l10n.active_translator().language, coverage, access,
                                snapshot.get('active_run_id'), snapshot.get('process_access_ipc_skipped'),
                                snapshot.get('security_audit'), snapshot.get('last_security_audit'),
                                snapshot.get('security_audit_ipc_skipped'))
             if not polling or diagnostic_data != self._rendered_diagnostics:
-                self._refresh_diagnostics(snapshot, coverage, access, legacy=legacy)
+                self._refresh_diagnostics(snapshot, coverage, access)
                 self._rendered_diagnostics = diagnostic_data
 
         if not polling or visible:
@@ -428,13 +433,13 @@ class ValidatorTab(QScrollArea):
                 self._refresh_recording_report()
         return True
 
-    def _refresh_diagnostics(self, snapshot, coverage, access, *, legacy=False):
+    def _refresh_diagnostics(self, snapshot, coverage, access):
         channel_names = {'processAccess': l10n.tr('Process access'),
                          'environment': l10n.tr('Game environment'),
                          'fileIntegrity': l10n.tr('File integrity')}
         coverage_states = {'active': l10n.tr('Observing'), 'complete': l10n.tr('Complete'),
                            'partial': l10n.tr('Partial coverage'), 'unknown': l10n.tr('Unknown')}
-        collecting = not legacy and (snapshot['state'] == 'observing' or bool(snapshot.get('active_run_id')))
+        collecting = snapshot['state'] == 'observing' or bool(snapshot.get('active_run_id'))
         if collecting:
             coverage_states.update(partial=l10n.tr('Collecting'), unknown=l10n.tr('Collecting'))
         coverage_text = [
@@ -445,7 +450,7 @@ class ValidatorTab(QScrollArea):
         if access:
             etw_status = {
                 'healthy': l10n.tr('Observing'),
-                'fallback': l10n.tr('Partial coverage') if legacy else l10n.tr('Unavailable'),
+                'fallback': l10n.tr('Unavailable'),
                 'stopped': l10n.tr('Off'),
             }
             coverage_text.append(l10n.tr('Local ETW: {p0}', p0=etw_status.get(access.get('mode'), l10n.tr('Unknown'))))
@@ -587,7 +592,7 @@ class ValidatorTab(QScrollArea):
             self.run_id.setText(session_id or '')
         self.report_actions.setVisible(bool(session_id))
         self.report_actions.setEnabled(bool(session_id))
-        self._current_link = report_url(self._active_base, session_id, '3')
+        self._current_link = report_url(self._active_base, session_id)
         if self._current_link != self._copied_link:
             self._copied_link = ''
             self.copy_feedback.hide()
@@ -599,9 +604,10 @@ class ValidatorTab(QScrollArea):
                            'expired': l10n.tr('Observation interrupted'),
                            'finished': l10n.tr('Completion confirmed'), 'failed': l10n.tr('Delivery interrupted')}
         last = next(reversed(runs.values()), {}) if not active_id else {}
-        last_report = next((run for run in reversed(runs.values()) if run.get('finish_requested') and (
-            run.get('protocol_version') == '3' or report_available(run)
-        )), {}) if not active_id else {}
+        last_report = next((
+            run for run in reversed(runs.values())
+            if run.get('finish_requested') and run.get('protocol_version') == '3'
+        ), {}) if not active_id else {}
         displayed = current or last_report
         live = self._reports.live() if self._reports is not None else None
         assessment_display = (live if not active_id else None, l10n.active_translator().language)
@@ -616,19 +622,15 @@ class ValidatorTab(QScrollArea):
             message = l10n.tr('Service not configured; local observation only')
         elif displayed.get('protocol_version') == '3' and displayed.get('finish_requested'):
             status = run_display_status(displayed)
-            url = report_url(self._active_base, displayed.get('session_id'), '3')
+            url = report_url(self._active_base, displayed.get('session_id'))
             if live is not None and url and live.url == url:
                 status = live.status
-            message = report_status(status)
+            message = (l10n.tr('Receiver does not support the required Validator profile.')
+                       if displayed.get('failure_reason') == 'incompatible_profile' else report_status(status))
             if status == 'finish_pending' and displayed.get('finish_reason') not in (None, 'run_ended'):
                 message = f'{message} · {l10n.tr("Interrupted")}'
         elif not active_id and live is not None and live.status in ('report_pending', 'report_ready', 'report_saved'):
             message = report_status(live.status)
-        elif last_report:
-            status = last_report.get('status')
-            if status in ('active', 'enrolling'):
-                status = 'finish_pending'
-            message = l10n.tr('Last report: {p0}', p0=delivery_states.get(status, l10n.tr('Waiting')))
         else:
             message = l10n.tr('Delivery: {p0}', p0=delivery_states.get(current.get('status'), l10n.tr('Waiting')))
         self.delivery.setText(message)

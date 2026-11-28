@@ -1,4 +1,9 @@
 {
+  "app.fb5b099e2b69a218": "Der Empfänger unterstützt das erforderliche Validator-Profil nicht.",
+  "app.207e22291bd7c4f2": "Validator erfordert die Aktivierung des lokalen Tests und die Zustimmung zur Loopback-Verbindung.",
+  "app.3b934e152c93717f": "Der installierte Validator unterstützt das erforderliche lokale Testprofil nicht.",
+  "app.19c288ea2e6f7d00": "Validator konnte nicht gestartet werden.",
+  "app.9ed220aa51ff0cef": "Archivierter Bericht",
   "app.aa5725a62e91489e": "Gespeicherte Bewertung",
   "app.bd2ecb84ddc61d0c": "Die aktuelle Verfügbarkeit des Berichts ist nicht bestätigt.",
   "app.5cccbac8356199c4": "External Access-Verluste vor der Zuordnung zum Lauf: {p0}",

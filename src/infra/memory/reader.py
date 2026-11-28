@@ -37,7 +37,8 @@ MISSING_PROCESS_RETRY_SECONDS = 0.5
 _TRACE_GAME_HANDLES = bool(os.environ.get("BONK_TRACE_DIR") and os.environ.get("BONK_TRACE_SCENARIO_FILE"))
 _game_module_receiver = None
 _handle_generations = count(1)
-_TRACK_GAME_HANDLES = os.environ.get("BONKSCANNER_VALIDATOR_SCANNER_HANDLE_TEST") == "1"
+# Track handles opened before manual activation as well as later attachments.
+_TRACK_GAME_HANDLES = os.environ.get("BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST") == "1"
 _game_handles_lock = Lock()
 _game_handles: dict[int, tuple[int, str, int, int]] = {}
 _GAME_HANDLE_SNAPSHOT_LIMIT = 8

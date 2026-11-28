@@ -1,4 +1,9 @@
 {
+  "app.fb5b099e2b69a218": "El receptor no admite el perfil de Validator necesario.",
+  "app.207e22291bd7c4f2": "Validator requiere activar la prueba local y autorizar la conexión de bucle local.",
+  "app.3b934e152c93717f": "El Validator instalado no admite el perfil de prueba local necesario.",
+  "app.19c288ea2e6f7d00": "No se pudo iniciar Validator.",
+  "app.9ed220aa51ff0cef": "Informe archivado",
   "app.aa5725a62e91489e": "Evaluación guardada",
   "app.bd2ecb84ddc61d0c": "La disponibilidad actual del informe no está verificada.",
   "app.5cccbac8356199c4": "Pérdidas de External Access antes de vincular la partida: {p0}",

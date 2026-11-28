@@ -1,4 +1,9 @@
 {
+  "app.fb5b099e2b69a218": "Receiver does not support the required Validator profile.",
+  "app.207e22291bd7c4f2": "Validator requires local test opt-in and loopback consent.",
+  "app.3b934e152c93717f": "Installed Validator does not support the required local test profile.",
+  "app.19c288ea2e6f7d00": "Validator could not start.",
+  "app.9ed220aa51ff0cef": "Archived report",
   "app.aa5725a62e91489e": "Saved assessment",
   "app.bd2ecb84ddc61d0c": "Current report availability is unverified.",
   "app.5cccbac8356199c4": "External Access drops before run binding: {p0}",
