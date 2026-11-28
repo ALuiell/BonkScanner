@@ -1,7 +1,7 @@
 import os
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QPushButton, QTabWidget, QVBoxLayout, QWidget
@@ -291,6 +291,32 @@ class ValidatorUITests(unittest.TestCase):
         self.assertNotIn(SETTINGS_KEY, self.settings)
         self.assertIn('Invalid service address', tab.settings_feedback.text())
 
+    def test_report_recovery_uses_receiver_consent_without_enabling_controller(self):
+        base = 'http://127.0.0.1:8765'
+        self.settings[SETTINGS_KEY] = {'service_url_v3': base, 'allow_loopback_v3': True}
+        reports = Mock(save_failed=False, live=Mock(return_value=None), recent=Mock(return_value=()))
+        button = QPushButton()
+        tab = ValidatorTab(self.controller, button, reports=reports)
+        self.addCleanup(button.deleteLater)
+        self.addCleanup(tab.deleteLater)
+        self.addCleanup(tab.stop_polling)
+        tab.start_if_configured()
+        tab.refresh()
+        reports.refresh.assert_called_with(self.controller.value, '', resume_base=base)
+
+        with patch.dict(os.environ, {'BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST': '0'}):
+            tab.refresh()
+            reports.refresh.assert_called_with(self.controller.value, '', resume_base='')
+        tab.url.setText('http://127.0.0.1:8766')
+        self.assertFalse(tab.local_test.isChecked())
+        tab.refresh()
+        reports.refresh.assert_called_with(self.controller.value, '', resume_base='')
+        tab.url.setText(base)
+        tab.local_test.setChecked(True)
+        tab.refresh()
+        reports.refresh.assert_called_with(self.controller.value, '', resume_base=base)
+        self.assertEqual(self.controller.starts, [])
+
     def test_launch_endpoint_overrides_saved_v3_service_without_persisting_settings(self):
         self.settings[SETTINGS_KEY] = {'service_url_v3': 'https://existing.example', 'autostart': False}
         with patch.dict(os.environ, {'BONKSCANNER_VALIDATOR_URL': 'http://127.0.0.1:8043'}):
@@ -510,7 +536,7 @@ class ValidatorUITests(unittest.TestCase):
         summary['sensorQuality']['etw']['level'] = 'minor_gaps'
         projection['observation']['channels']['etw']['level'] = 'minor_gaps'
         accepted = ValidatorReport(REPORT, CREATED, **_report_result(summary, SESSION, projection))
-        reports = SimpleNamespace(refresh=lambda *_: None, live=lambda: accepted,
+        reports = SimpleNamespace(refresh=lambda *_, **__: None, live=lambda: accepted,
                                   recent=lambda *_: (accepted,), save_failed=False)
         tab = ValidatorTab(self.controller, QPushButton(), reports=reports)
         self.addCleanup(tab.deleteLater)

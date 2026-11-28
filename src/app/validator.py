@@ -15,10 +15,14 @@ def is_loopback_url(url):
         return False
 
 
+def local_receiver_consented(base, *, allow_loopback):
+    return (allow_loopback is True and is_loopback_url(base)
+            and os.environ.get('BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST') == '1')
+
+
 def enable_validator(controller, base, *, allow_loopback, detach_receipts=None):
     trace('validator_enable_requested')
-    if not (allow_loopback is True and is_loopback_url(base)
-            and os.environ.get('BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST') == '1'):
+    if not local_receiver_consented(base, allow_loopback=allow_loopback):
         trace('validator_enable_local_opt_in_required')
         return False, detach_receipts, 'local_opt_in_required'
 

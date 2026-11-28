@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from app import config
-from app.validator import enable_validator
+from app.validator import enable_validator, local_receiver_consented
 from app.validator_reports import report_available, report_url, run_display_status
 from ui import i18n as l10n
 from ui.validator_reports import ValidatorHistory, ValidatorReportStrip, report_details, report_status, validator_icon
@@ -187,6 +187,8 @@ class ValidatorTab(QScrollArea):
         self.local_test.setChecked(
             isinstance(stored_url, str) and saved_url == stored_url and settings.get('allow_loopback_v3') is True
         )
+        # Consent applies to the displayed address. Editing it requires a new opt-in.
+        self.url.textChanged.connect(lambda _text: self.local_test.setChecked(False))
         layout.addWidget(self.local_test)
         self.save_service = l10n.localized(QPushButton, l10n.tr('Save service settings'))
         self.save_service.clicked.connect(self._save_service)
@@ -299,7 +301,9 @@ class ValidatorTab(QScrollArea):
         if snapshot is None:
             return False
         if self._reports is not None:
-            self._reports.refresh(snapshot, self._active_base)
+            base, allow_loopback = self._endpoint()
+            resume_base = base if local_receiver_consented(base, allow_loopback=allow_loopback) else ''
+            self._reports.refresh(snapshot, self._active_base, resume_base=resume_base)
         # Recordings and report history keep advancing while the window is minimized.
         if polling and self.window().isMinimized():
             return True

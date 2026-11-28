@@ -532,7 +532,7 @@ def test_v3_lookup_is_bounded_and_preserves_distinct_failure_status(settings, mo
     monkeypatch.setattr('app.validator_reports.REPORT_REFRESH_DELAYS', (0, 0))
     fetch = Mock(return_value=reply)
     history = ValidatorReports(fetch_report=fetch)
-    ack = run('ended', protocol_version='3', report_available=True, status='finished', finish_requested=True,
+    ack = run(SESSION, protocol_version='3', report_available=True, status='finished', finish_requested=True,
               finish_reason='run_ended', confirmed_run_end_ms=20_000)
     ended = snapshot(None, last=ack)
     history.refresh(ended, BASE, force=True)
@@ -556,7 +556,9 @@ def test_v3_short_finish_without_public_report_stays_linkless(settings):
 
 
 @pytest.mark.parametrize(('acknowledgment', 'accepted_at'), [
-    (False, FINISHED), (None, FINISHED), (True, None), (True, 'malformed'),
+    (False, FINISHED), (None, FINISHED), (1, FINISHED),
+    (True, None), (True, 'malformed'), (True, '2026-11-11T18:43:00'),
+    (True, '2026-11-11T18:43Z'), (True, '2026-11-11T18:43:00+00:00'),
 ])
 def test_v3_no_finish_ack_never_starts_result_lookup(settings, acknowledgment, accepted_at):
     fetch = Mock()
@@ -566,6 +568,7 @@ def test_v3_no_finish_ack_never_starts_result_lookup(settings, acknowledgment, a
                 confirmed_run_end_ms=20_000, report_available=True, finish_reason='run_ended')
     history.refresh(snapshot(None, ended=ended), BASE, force=True)
     assert history.live().status == 'finish_unconfirmed' and history._lookup is None
+    assert 'finish_ack' not in settings[CURRENT_HISTORY_KEY][0]
     fetch.assert_not_called()
 
 
@@ -1017,23 +1020,123 @@ def test_transitional_ready_row_remains_archived_without_reverification(settings
     fetch.assert_not_called()
 
 
-def test_saved_pending_report_never_contacts_a_receiver_without_an_in_memory_finish_ack(settings):
-    pending = ValidatorReport(REPORT, CREATED, 'report_pending', recording_ids=('capture',))
-    seed_previous_history(settings, pending)
-    original = deepcopy(settings)
+def save_pending_ack(settings, *, accepted_at=FINISHED):
     history = ValidatorReports()
-    history.refresh(snapshot(None, last=acknowledged_run(NEXT_SESSION)), BASE, persist=False)
-    history.save(force=True)
+    ack = dict(acknowledged_run(SESSION), last_ack=accepted_at)
+    history.refresh(snapshot(None, last=ack), BASE, persist=False)
+    assert history.begin_final_save().result(timeout=2)
+    row, = settings[CURRENT_HISTORY_KEY]
+    return row
 
+
+def test_saved_finish_ack_resumes_only_on_consented_receiver(settings):
+    legacy = ValidatorReport(f'{BASE}/reports/{NEXT_SESSION}', CREATED, 'report_pending', recording_ids=('old',))
+    # Even an ACK-shaped field in the archived history cannot authorize network traffic.
+    old_ack = {'receiver': BASE, 'session_id': NEXT_SESSION, 'accepted_at': FINISHED}
+    seed_previous_history(settings, legacy, assessmentVersion='18', finish_ack=old_ack)
+    settings[HISTORY_KEY][0]['finish_ack'] = old_ack
+    original = deepcopy(settings)
+
+    exact_ack = '2026-11-11T18:43:00.000000Z'
+    row = save_pending_ack(settings, accepted_at=exact_ack)
+    assert row['status'] == 'report_pending'
+    assert row['finish_ack'] == {'receiver': BASE, 'session_id': SESSION, 'accepted_at': exact_ack}
+    row['recording_ids'] = ['capture']
+    # Exercise the same list and dict representation as a profile reload.
+    settings[CURRENT_HISTORY_KEY] = json.loads(json.dumps(settings[CURRENT_HISTORY_KEY]))
+    summary, projection = v19_payload()
+    fetch = Mock(return_value=_report_result(summary, SESSION, projection))
+    restored = ValidatorReports(fetch_report=fetch)
+    idle = {'enabled': False}
+    for selected in ('', BASE + '/other-receiver', 'https://different.example'):
+        restored.refresh(idle, BASE, resume_base=selected, force=True)
+        assert restored._lookup is None
+        assert restored.for_recording('capture').status == 'report_pending'
+    fetch.assert_not_called()
+
+    restored.refresh(idle, '', resume_base=BASE, force=True)
+    restored._lookup.job.result(timeout=2)
+    restored.refresh(idle, '', resume_base=BASE, force=True)
+    fetch.assert_called_once_with(REPORT)
+    report = restored.for_recording('capture')
+    assert report.status == 'report_ready' and report.result == projection
+    assert restored.for_recording('old').archived and restored.for_recording('old').result is None
+    assert ValidatorReports().for_recording('capture') == replace(report, status='report_saved')
+    assert {key: settings[key] for key in original} == original
+
+
+@pytest.mark.parametrize('damage', [
+    None, True, {'receiver': 123}, {'receiver': 'https://different.example'},
+    {'session_id': []}, {'session_id': NEXT_SESSION}, {'session_id': 'invalid'},
+    {'accepted_at': None}, {'accepted_at': 'malformed'}, {'accepted_at': '2026-02-30T18:43:00Z'},
+    {'accepted_at': '2026-11-11T18:43:00'}, {'accepted_at': '2026-11-11T18:43Z'},
+    {'accepted_at': '2026-11-11T18:43:00.123456789012Z'}, {'extra': True},
+])
+def test_malformed_saved_finish_ack_never_authorizes_lookup(settings, damage):
+    row = save_pending_ack(settings)
+    if damage is None:
+        row.pop('finish_ack')
+    elif damage is True:
+        row['finish_ack'] = True
+    else:
+        row['finish_ack'].update(damage)
+    original = deepcopy(settings)
     fetch = Mock()
     restored = ValidatorReports(fetch_report=fetch)
-    for base in ('https://different.example', BASE):
-        restored.refresh(snapshot(None), base, force=True)
-        assert restored._lookup is None
-        assert [report.status for report in restored.recent()] == ['report_pending', 'report_pending']
-        assert restored.for_recording('capture').archived
-    assert {key: settings[key] for key in original} == original
+    restored.refresh(snapshot(None), resume_base=BASE, force=True)
+    assert restored._lookup is None and restored.recent()[0].finish_ack is None
+    assert restored.recent()[0].result is None and settings == original
     fetch.assert_not_called()
+
+
+@pytest.mark.parametrize('damage', ['active', 'wrong_session', 'wrong_timestamp', 'submicrosecond',
+                                    'missing_seconds', 'summary_fraction', 'updated_fraction'])
+def test_resumed_lookup_rejects_stale_or_mismatched_results(settings, monkeypatch, damage):
+    monkeypatch.setattr('app.validator_reports.REPORT_REFRESH_DELAYS', (0, 0))
+    accepted_at = '2026-11-11T18:43:00.0000001Z' if damage == 'submicrosecond' else FINISHED
+    save_pending_ack(settings, accepted_at=accepted_at)
+    session = NEXT_SESSION if damage == 'wrong_session' else SESSION
+    summary, projection = v19_payload(session)
+    if damage == 'active':
+        summary.update(sessionState='active', finishedAt=None, closedReason=None)
+        projection.update(sessionState='active', finishedAt=None, closedReason=None, lifecycle='collecting')
+    elif damage == 'wrong_timestamp':
+        summary.update(finishedAt=CREATED)
+        projection.update(finishedAt=CREATED)
+    elif damage == 'missing_seconds':
+        summary.update(finishedAt='2026-11-11T18:43Z')
+        projection.update(finishedAt='2026-11-11T18:43Z')
+    elif damage == 'summary_fraction':
+        summary.update(finishedAt='2026-11-11T18:43:00.0000001Z',
+                       updatedAt='2026-11-11T18:43:00.0000001Z')
+    elif damage == 'updated_fraction':
+        summary.update(updatedAt='2026-11-11T18:43:00.0000001Z')
+    fetch = Mock(return_value=_report_result(summary, session, projection))
+    restored = ValidatorReports(fetch_report=fetch)
+    restored.refresh(snapshot(None), resume_base=BASE, force=True)
+    for _ in range(2):
+        restored._lookup.job.result(timeout=2)
+        restored.refresh(snapshot(None), resume_base=BASE, force=True)
+    assert restored._lookup is None and fetch.call_count == 2
+    report, = restored.recent()
+    assert report.status == 'report_unconfirmed' and report.result is None
+    reloaded = ValidatorReports(fetch_report=fetch)
+    reloaded.refresh(snapshot(None), resume_base=BASE, force=True)
+    assert reloaded._lookup is None and fetch.call_count == 2
+
+
+def test_resumed_lookup_discards_response_after_receiver_changes(settings):
+    save_pending_ack(settings)
+    summary, projection = v19_payload()
+    fetch = Mock(return_value=_report_result(summary, SESSION, projection))
+    restored = ValidatorReports(fetch_report=fetch)
+    restored.refresh(snapshot(None), resume_base=BASE, force=True)
+    restored._lookup.job.result(timeout=2)
+    restored.refresh(snapshot(None), resume_base=BASE + '/different', force=True)
+    fetch.assert_called_once_with(REPORT)
+    assert restored._lookup is None
+    report, = restored.recent()
+    assert report.status == 'report_pending' and report.result is None
 
 
 def test_reenrollment_requires_new_samples_and_preserves_each_report(settings):

@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import logging
 from math import ceil, isfinite
+import re
 import threading
 import time
 from typing import NamedTuple
@@ -47,6 +48,12 @@ ROLLBACK_STATUSES = {
 }
 
 
+class _FinishAck(NamedTuple):
+    receiver: str
+    session_id: str
+    accepted_at: str
+
+
 @dataclass(frozen=True)
 class ValidatorReport:
     url: str
@@ -64,6 +71,7 @@ class ValidatorReport:
     assessment_version: str | None = None
     result: dict | None = None
     archived: bool = False
+    finish_ack: _FinishAck | None = None
 
     @property
     def hidden_by_default(self) -> bool:
@@ -94,10 +102,9 @@ class _LookupFuture(Future):
 class _PendingLookup(NamedTuple):
     url: str
     job: Future
-    base: str
     started: str
     status: str
-    accepted_at: datetime
+    ack: _FinishAck
     deadline: float
     transport: _HttpReportLookup | None
 
@@ -115,7 +122,7 @@ def run_display_status(run, *, observing=False):
     status = run.get('status', 'enrolling')
     reason = run.get('finish_reason')
     if status == 'finished':
-        if run.get('finish_acknowledged') is not True or _timestamp(run.get('last_ack')) is None:
+        if run.get('finish_acknowledged') is not True or _wire_timestamp(run.get('last_ack')) is None:
             return 'finish_unconfirmed'
         if run.get('confirmed_run_end_ms') is None or reason not in (None, 'run_ended'):
             return 'interrupted'
@@ -133,6 +140,26 @@ def _timestamp(value):
         return stamp if stamp.tzinfo is not None else None
     except (OverflowError, ValueError):
         return None
+
+
+def _wire_timestamp(value):
+    # The v3 wire format uses UTC and permits up to eleven fractional digits.
+    if not isinstance(value, str) or not (match := re.fullmatch(
+        r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.([0-9]{1,11}))?Z', value,
+    )):
+        return None
+    stamp = _timestamp(value)
+    if stamp is None:
+        return None
+    # datetime retains only six fractional digits. The remaining five are
+    # needed for exact equality and chronological ordering.
+    fraction = (match[1] or '').ljust(11, '0')
+    return stamp, fraction[6:]
+
+
+def _matches_finish_ack(accepted_at, finished_at):
+    accepted = _wire_timestamp(accepted_at)
+    return accepted is not None and accepted == _wire_timestamp(finished_at)
 
 
 def _terminal_status(state, reason, finished, updated):
@@ -242,8 +269,8 @@ def _projection_result(projection, session_id):
             or projection.get('sessionId') != session_id or projection.get('assessmentVersion') != '19'):
         return None
     state, reason = projection.get('sessionState'), projection.get('closedReason')
-    status = _terminal_status(state, reason, _timestamp(projection.get('finishedAt')),
-                              _timestamp(projection.get('updatedAt')))
+    status = _terminal_status(state, reason, _wire_timestamp(projection.get('finishedAt')),
+                              _wire_timestamp(projection.get('updatedAt')))
     if status is None or projection.get('lifecycle') != ('report_ready' if status == 'report_ready' else 'interrupted'):
         return None
     observation = projection.get('observation')
@@ -317,7 +344,7 @@ def _report_result(summary, session_id, projection=None):
     if not isinstance(summary, dict) or summary.get('sessionId') != session_id:
         return None
     state, reason = summary.get('sessionState'), summary.get('closedReason')
-    created, updated, finished = (_timestamp(summary.get(key)) for key in ('createdAt', 'updatedAt', 'finishedAt'))
+    created, updated, finished = (_wire_timestamp(summary.get(key)) for key in ('createdAt', 'updatedAt', 'finishedAt'))
     rules = summary.get('rules')
     if not isinstance(rules, dict) or rules.get('assessmentVersion') != '19':
         return None
@@ -327,7 +354,7 @@ def _report_result(summary, session_id, projection=None):
     outcome = assessment.get('status') if isinstance(assessment, dict) else None
     result = _projection_result(projection, session_id)
     if (result is None or projection['sessionState'] != state or projection['closedReason'] != reason
-            or _timestamp(projection['finishedAt']) != finished or _timestamp(projection['updatedAt']) != updated
+            or _wire_timestamp(projection['finishedAt']) != finished or _wire_timestamp(projection['updatedAt']) != updated
             or projection['observation']['channels'] != summary.get('sensorQuality')
             or (result['assessment'] is not None and result['assessment'] != outcome)):
         return None
@@ -497,6 +524,15 @@ def _restore_projection(report, projection):
     return None
 
 
+def _finish_ack(receiver, session, accepted_at, url):
+    if (not isinstance(receiver, str) or not receiver
+            or not isinstance(session, str) or _session_uuid(session) is None
+            or url != report_url(receiver, session)
+            or _wire_timestamp(accepted_at) is None or _result_endpoint(url) is None):
+        return None
+    return _FinishAck(receiver, session, accepted_at)
+
+
 def _read_history(rows, *, archived_entries=None):
     if not isinstance(rows, list):
         return {}
@@ -509,6 +545,12 @@ def _read_history(rows, *, archived_entries=None):
             restored = _restore_projection(report, value.get('result'))
             if restored is None and report.status == 'report_ready':
                 report = replace(report, status='report_unconfirmed')
+            ack = value.get('finish_ack')
+            if ('result' not in value and report.status in ('report_pending', 'interrupted')
+                    and _exact_dict(ack, 'receiver session_id accepted_at')):
+                report = replace(report, finish_ack=_finish_ack(
+                    ack['receiver'], ack['session_id'], ack['accepted_at'], report.url,
+                ))
         else:
             entry = archived_entries.get(report.url)
             restored = None
@@ -532,6 +574,8 @@ def _serialize_reports(reports):
             entry['status'] = 'report_ready'
         if report.result is not None:
             entry['result'] = report.result
+        elif report.finish_ack is not None:
+            entry['finish_ack'] = report.finish_ack._asdict()
         history.append(entry)
     return history
 
@@ -641,7 +685,9 @@ class ValidatorReports:
                     snapshot.captured_at, snapshot.stage_ptr, snapshot.stage_index, snapshot.game_time_seconds,
                 )))
 
-    def refresh(self, snapshot, base=None, *, force=False, persist=True):
+    def refresh(self, snapshot, base=None, *, resume_base='', force=False, persist=True):
+        # The delivery snapshot belongs to the active receiver. History recovery
+        # only uses the receiver selected with current consent.
         if base is not None:
             self._base = base
         base = self._base
@@ -655,12 +701,12 @@ class ValidatorReports:
         self._match_recordings(runs)
         self._run_reports = {}
         self._last_run_report = None
-        acknowledged = {}
+        live_acks = set()
         for run_id, run in runs.items():
             previous_url = report_url(base, run.get('previous_session_id'))
             if previous_url in self._reports:
                 self._reports[previous_url] = replace(
-                    _clear_result(self._reports[previous_url]), status='interrupted', partial=True,
+                    _clear_result(self._reports[previous_url]), status='interrupted', partial=True, finish_ack=None,
                 )
             status = run_display_status(run, observing=snapshot.get('state') == 'observing')
             if not report_available(run):
@@ -679,12 +725,9 @@ class ValidatorReports:
                 'report_ready', 'report_saved', 'report_unavailable', 'report_unconfirmed', 'interrupted', 'expired',
             ):
                 status = report.status
-            if run.get('finish_acknowledged') is True:
-                accepted_at = _timestamp(run.get('last_ack'))
-                if accepted_at is not None:
-                    acknowledged[url] = accepted_at
-                if status == 'interrupted' and report.status == 'expired':
-                    status = 'expired'
+            finished = run.get('status') == 'finished' and run.get('finish_acknowledged') is True
+            if finished and status == 'interrupted' and report.status == 'expired':
+                status = 'expired'
             short_attempt = report.short_attempt
             observed_ms = run.get('observed_ms')
             if run.get('local_report_available') is True or reason == 'run_ended' or status in ('failed', 'expired'):
@@ -693,7 +736,12 @@ class ValidatorReports:
                 short_attempt = observed_ms < MIN_HISTORY_OBSERVATION_MS
             if status != report.status:
                 report = _clear_result(report)
-            report = replace(report, status=status, short_attempt=short_attempt,
+            finish_ack = None
+            if finished and status in ('report_pending', 'interrupted') and report.result is None:
+                finish_ack = _finish_ack(base, run['session_id'], run.get('last_ack'), url)
+                if finish_ack is not None:
+                    live_acks.add(url)
+            report = replace(report, status=status, short_attempt=short_attempt, finish_ack=finish_ack,
                              partial=bool(run.get('partial')) if status == 'interrupted' else False)
             self._reports[url] = report
             self._run_reports[run_id] = url
@@ -709,7 +757,7 @@ class ValidatorReports:
         self._reports = {report.url: report for report in ordered if report.url in retained}
         self._confirmed_until = {url: deadline for url, deadline in self._confirmed_until.items()
                                  if url in retained and self._reports[url].status == 'report_ready'}
-        self._refresh_results(start=persist, acknowledged=acknowledged)
+        self._refresh_results(start=persist, live_acks=live_acks, resume_base=resume_base)
         self._active_report = self._reports.get(self._run_reports.get(self._active_id))
         last = self._reports.get(self._last_url)
         if last is None or last.hidden_by_default:
@@ -724,21 +772,26 @@ class ValidatorReports:
         if persist:
             self.save(force=force)
 
-    def _refresh_results(self, *, start, acknowledged):
+    def _refresh_results(self, *, start, live_acks, resume_base):
         now = time.monotonic()
         pending = {
             url: report for url, report in self._reports.items()
-            if url in acknowledged and report.result is None
+            if report.finish_ack is not None and report.result is None
             and report.status in ('report_pending', 'interrupted')
+        }
+        authorized = {
+            url for url, report in pending.items() if url in live_acks or report.finish_ack.receiver == resume_base
         }
         if self._lookup is not None:
             lookup = self._lookup
-            url, job, base, started, expected_status, accepted_at, deadline, _ = lookup
+            url, job, started, expected_status, ack, deadline, _ = lookup
             report = pending.get(url)
-            if (base != self._base or report is None or report.started != started
-                    or report.status != expected_status or acknowledged.get(url) != accepted_at):
+            same_report = (report is not None and report.started == started
+                           and report.status == expected_status and report.finish_ack == ack)
+            if not same_report or url not in authorized:
                 self._cancel_lookup()
-                self._lookup_retries.pop(url, None)
+                if not same_report:
+                    self._lookup_retries.pop(url, None)
             else:
                 if not job.done() and now < deadline:
                     return
@@ -748,11 +801,12 @@ class ValidatorReports:
                     projection = result.get('result')
                     if (result.get('assessment_version') != '19' or not isinstance(projection, dict)
                             or projection.get('assessmentVersion') != '19'
-                            or _timestamp(projection.get('finishedAt')) != accepted_at
+                            or projection.get('sessionId') != ack.session_id
+                            or not _matches_finish_ack(ack.accepted_at, projection.get('finishedAt'))
                             or (expected_status == 'interrupted' and result.get('status') not in ('interrupted', 'expired'))):
                         result = None
                 if isinstance(result, dict):
-                    self._reports[url] = replace(report, **result)
+                    self._reports[url] = replace(report, finish_ack=None, **result)
                     if result.get('status') == 'report_ready':
                         self._confirmed_until[url] = job.completed_at + REPORT_CONFIRMATION_WINDOW
                         self._reports[url] = self._present_report(self._reports[url])
@@ -762,19 +816,17 @@ class ValidatorReports:
                     if attempt + 1 == len(REPORT_REFRESH_DELAYS):
                         if expected_status == 'report_pending':
                             status = 'report_unavailable' if result == 'missing' else 'report_unconfirmed'
-                            self._reports[url] = replace(report, status=status)
+                            self._reports[url] = replace(report, status=status, finish_ack=None)
                             pending.pop(url)
                         else:
                             self._lookup_retries[url] = attempt, float('inf')
                     else:
                         self._lookup_retries[url] = attempt + 1, now + REPORT_REFRESH_DELAYS[attempt + 1]
         self._lookup_retries = {url: self._lookup_retries[url] for url in pending if url in self._lookup_retries}
-        if not start or not self._base:
+        if not start:
             return
         for url, report in pending.items():
-            # Only acknowledgments from this delivery snapshot authorize a lookup.
-            path = f'{self._base}/reports/'
-            if not url.startswith(path) or '/' in url[len(path):]:
+            if url not in authorized:
                 continue
             if now < self._lookup_retries.get(url, (0, 0))[1]:
                 continue
@@ -789,8 +841,8 @@ class ValidatorReports:
                 job = self._start_injected_lookup(url, deadline)
                 if job is None:
                     return
-            self._lookup = _PendingLookup(url, job, self._base, report.started, report.status,
-                                          acknowledged[url], deadline, transport)
+            self._lookup = _PendingLookup(url, job, report.started, report.status,
+                                          report.finish_ack, deadline, transport)
             break
 
     def _cancel_lookup(self):
