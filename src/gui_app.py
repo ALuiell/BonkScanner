@@ -39,6 +39,9 @@ from app.shutdown import (
     FORCED_SHUTDOWN_EXIT_CODE,
     ShutdownDeadline,
     ShutdownReport,
+    application_shutdown_deadline,
+    validator_shutdown_deadline,
+    close_validator,
 )
 from infra.crash_journal import log_runtime_event
 from infra.supporter_access_client import SupporterAccessClient
@@ -1104,7 +1107,8 @@ class MegabonkApp:
         appearance = getattr(self, "_appearance_runtime", None)
         if appearance is not None:
             appearance.dispose()
-        deadline = self.__dict__.get("_pending_shutdown_deadline") or ShutdownDeadline.after()
+        validator = getattr(getattr(self, "coordinator", None), "validator", None)
+        deadline = self.__dict__.get("_pending_shutdown_deadline") or application_shutdown_deadline(validator)
         log_runtime_event("application.shutdown.begin")
         if self.__dict__.get("_validator_close_poll_finished", False):
             report = self.runtime.shutdown(deadline, validator_timeout=0.0)
@@ -1377,8 +1381,8 @@ class MegabonkApp:
             if self.__dict__.get("_window_shown", False):
                 self._pending_window_placement = self._capture_window_placement()
             self._validator_close_pending = True
-            self._pending_shutdown_deadline = ShutdownDeadline.after()
-            validator_deadline = ShutdownDeadline.after(5.0)
+            self._pending_shutdown_deadline = application_shutdown_deadline(validator)
+            validator_deadline = validator_shutdown_deadline(validator, self._pending_shutdown_deadline)
             self._async_close_io = callable(begin_io)
             if self._async_close_io:
                 validator_tab = self.__dict__.get("_validator_tab")
@@ -1404,7 +1408,8 @@ class MegabonkApp:
                         return
                 elif not validator_finished and not validator_deadline.expired():
                     try:
-                        validator_finished = bool(validator.close(timeout=0.0))
+                        validator_finished = bool(close_validator(
+                            validator, self._pending_shutdown_deadline, timeout=0.0))
                     except Exception:
                         # Let the normal shutdown path record the failure.
                         pass
