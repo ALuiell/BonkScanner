@@ -1225,3 +1225,23 @@ def test_reenrollment_requires_new_samples_and_preserves_each_report(settings):
     assert history.for_recording('recording').url.endswith('/third')
     assert len(history.recent()) == 3
     assert all(report.recording_ids == ('recording',) for report in ValidatorReports().recent())
+
+def test_menu_exit_report_is_interrupted_and_preserves_finish_ack(settings):
+    history = ValidatorReports()
+    exited = run(SESSION, status='finished', finish_requested=True, finish_acknowledged=True,
+                 finish_reason='menu_exit', observed_ms=20000, last_ack=FINISHED, partial=True,
+                 report_available=True)
+    history.refresh(snapshot(None, menu=exited), BASE, force=True)
+    report = history.recent()[0]
+    assert report.status == 'interrupted'
+    assert report.finish_ack is not None
+    assert not report.hidden_by_default
+
+
+def test_menu_exit_without_server_report_does_not_create_history(settings):
+    history = ValidatorReports()
+    exited = run(SESSION, status='finished', finish_requested=True, finish_acknowledged=True,
+                 finish_reason='menu_exit', observed_ms=14999, last_ack=FINISHED, partial=True,
+                 report_available=False)
+    history.refresh(snapshot(None, menu=exited), BASE, force=True)
+    assert not history.recent()
