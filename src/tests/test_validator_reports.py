@@ -15,7 +15,7 @@ from app import config
 from app.active_recording_feed import ActiveRecordingState, RECORDING
 from app.validator_reports import (
     CURRENT_HISTORY_KEY, HISTORY_KEY, HISTORY_LIMIT, HISTORY_RESULTS_KEY, ValidatorReport, ValidatorReports, _HttpReportLookup,
-    _report_result,
+    _report_result, _read_history, _serialize_reports,
 )
 from infra.vod_storage import VodMetadata, VodSnapshot
 from PySide6.QtNetwork import QNetworkAccessManager
@@ -1245,3 +1245,83 @@ def test_menu_exit_without_server_report_does_not_create_history(settings):
                  report_available=False)
     history.refresh(snapshot(None, menu=exited), BASE, force=True)
     assert not history.recent()
+
+
+@pytest.mark.parametrize("damage", [None, "overlap", "wrong_count", "current", "write"])
+def test_proven_pre_start_projection_preserves_raw_carry(damage):
+    summary, projection = favorable_payload()
+    projection["projectionVersion"] = "2"
+    security = projection["activity"]["security"]
+    security.update(carriedUnknown=3, issues=["carried_access_unknown"],
+                    verifiedExpected=[{"scope": "proven_pre_start", "currentReads": 0, "carriedReads": 3}])
+    if damage == "overlap":
+        security["verifiedExpected"].append({"scope": "approved_pre_run", "currentReads": 0, "carriedReads": 1})
+    elif damage == "wrong_count":
+        security["verifiedExpected"][0]["carriedReads"] = 2
+    elif damage == "current":
+        security["verifiedExpected"][0]["currentReads"] = 1
+    elif damage == "write":
+        security["writes"] = 1
+    result = _report_result(summary, SESSION, projection)
+    assert (result is not None) is (damage is None)
+    if result:
+        assert result["result"]["activity"]["security"] == security
+
+
+
+@pytest.mark.parametrize("verified", [0, 1, 2])
+def test_proven_pre_start_review_projection_conserves_current_reads(verified):
+    summary, projection = v19_payload(outcome="inconclusive")
+    projection["projectionVersion"] = "2"
+    activity = projection["activity"]
+    activity.update(status="review", attribution="review", exercisedRights=["read_memory"], findings=[])
+    activity["channels"]["fileIntegrity"] = "no_findings"
+    summary["channelAssessments"]["fileIntegrity"].update(status="no_findings", matched=13)
+    security = activity["security"]
+    security.update(reads=1, writes=0, carriedUnknown=3, issues=["carried_access_unknown"],
+                    verifiedExpected=[{"scope": "proven_pre_start", "currentReads": 0, "carriedReads": 3}])
+    if verified:
+        security["verifiedExpected"].append({"scope": "approved_windows", "currentReads": verified, "carriedReads": 0})
+    result = _report_result(summary, SESSION, projection)
+    assert (result is not None) is (verified <= 1)
+
+
+def test_pre_start_projection_version_and_rollback_history():
+    summary, projection = favorable_payload()
+    projection["projectionVersion"] = "2"
+    security = projection["activity"]["security"]
+    security.update(carriedUnknown=3, issues=["carried_access_unknown"],
+                    verifiedExpected=[{"scope": "proven_pre_start", "currentReads": 0, "carriedReads": 3}])
+    parsed = _report_result(summary, SESSION, projection)
+    assert parsed is not None
+    intermediate = dict(projection, projectionVersion="1")
+    assert _report_result(summary, SESSION, intermediate) == parsed
+    malformed = deepcopy(intermediate)
+    malformed["activity"]["security"]["verifiedExpected"][0]["carriedReads"] = 2
+    assert _report_result(summary, SESSION, malformed) is None
+    report = ValidatorReport(url=REPORT, started=CREATED, status="report_ready", **{
+        key: value for key, value in parsed.items() if key != "status"
+    })
+    rows = _serialize_reports([report])
+    assert rows[0]["result_v2"] == projection
+    transitional_rows = [dict(rows[0], result=intermediate)]
+    del transitional_rows[0]["result_v2"]
+    restored_intermediate = _read_history(transitional_rows)[REPORT]
+    assert restored_intermediate.status == "report_saved" and restored_intermediate.result == projection
+    assert _serialize_reports([restored_intermediate]) == rows
+    legacy = rows[0]["result"]
+    assert legacy["projectionVersion"] == "1"
+    assert legacy["eligibility"] == projection["eligibility"]
+    assert legacy["activity"]["security"]["verifiedExpected"] == [
+        {"scope": "approved_pre_run", "currentReads": 0, "carriedReads": 3}]
+    assert _report_result(summary, SESSION, legacy) is not None
+    restored = _read_history(rows)[REPORT]
+    assert restored.status == "report_saved" and restored.result == projection
+    old_rows = deepcopy(rows)
+    del old_rows[0]["result_v2"]
+    restored = _read_history(old_rows)[REPORT]
+    assert restored.status == "report_saved" and restored.result == legacy
+    bad_rows = deepcopy(rows)
+    bad_rows[0]["result_v2"]["activity"]["security"]["issues"] = []
+    restored = _read_history(bad_rows)[REPORT]
+    assert restored.status == "report_saved" and restored.result == legacy

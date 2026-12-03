@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import deque
 from concurrent.futures import Future
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import json
@@ -232,6 +233,7 @@ def _valid_projection_details(projection):
         if not _codes(values, maximum=len(allowed)) or not set(values) <= allowed:
             return False
     security = activity['security']
+    proven = False
     if security is not None:
         if not _exact_dict(security, 'readThrough reads writes moduleReads carriedUnknown sharedPrevious detailOmitted issues claimsConsistent verifiedExpected residualScope unresolvedCurrentReads unresolvedCarriedReads'):
             return False
@@ -247,10 +249,22 @@ def _valid_projection_details(projection):
         seen = set()
         for row in scopes:
             if (not _exact_dict(row, 'scope currentReads carriedReads')
-                    or row['scope'] not in ('observer_module', 'approved_pre_run', 'approved_windows', 'scanner_module', 'scanner_handle')
+                    or row['scope'] not in ('observer_module', 'approved_pre_run', 'approved_windows', 'scanner_module', 'scanner_handle', 'proven_pre_start')
                     or row['scope'] in seen or not _count(row['currentReads']) or not _count(row['carriedReads'])):
                 return False
             seen.add(row['scope'])
+        proven = 'proven_pre_start' in seen
+        if proven:
+            prior = next(row for row in scopes if row['scope'] == 'proven_pre_start')
+            if ('approved_pre_run' in seen or prior['currentReads'] != 0 or prior['carriedReads'] <= 0
+                    or prior['carriedReads'] != security['carriedUnknown']
+                    or security['writes'] != 0 or security['sharedPrevious'] != 0
+                    or security['detailOmitted'] != 0 or security['readThrough'] != 'exhausted'
+                    or not security['claimsConsistent']
+                    or any(row['carriedReads'] for row in scopes if row is not prior)
+                    or security['reads'] is None
+                    or sum(row['currentReads'] for row in scopes) > security['reads']):
+                return False
         if security['residualScope'] == 'unknown' and (security['unresolvedCurrentReads'] is not None or security['unresolvedCarriedReads'] is not None):
             return False
     if (image['status'] not in ('observed', 'partial', 'unavailable', 'unknown')
@@ -261,11 +275,14 @@ def _valid_projection_details(projection):
             or not _exact_dict(image['loss'], 'modulesOmitted dropped decodeErrors unassigned')
             or not all(_count(value, nullable=True) for value in image['loss'].values())):
         return False
-    return True
+    # The intermediate VAL-026 receiver used v1 with the timing-only scope.
+    # Accept only that known extension after full validation; normalize it
+    # to v2 locally so subsequent history writes are rollback-compatible.
+    return projection['projectionVersion'] in (('1', '2') if proven else ('1',))
 
 
 def _projection_result(projection, session_id):
-    if (not _valid_projection_details(projection) or projection.get('projectionVersion') != '1'
+    if (not _valid_projection_details(projection)
             or projection.get('sessionId') != session_id or projection.get('assessmentVersion') != '19'):
         return None
     state, reason = projection.get('sessionState'), projection.get('closedReason')
@@ -333,6 +350,9 @@ def _projection_result(projection, session_id):
                                              or sum(row['currentReads'] for row in security['verifiedExpected']) != security['reads']
                                              or sum(row['carriedReads'] for row in security['verifiedExpected']) != security['carriedUnknown']))):
         return None
+    if (projection['projectionVersion'] == '1' and security is not None
+            and any(row['scope'] == 'proven_pre_start' for row in security['verifiedExpected'])):
+        projection = dict(projection, projectionVersion='2')
     return {
         'status': status, 'assessment': outcome, 'assessment_version': '19',
         'sensor_quality': levels, 'activity': tuple((name, channels[name]) for name in ACTIVITY_CHANNELS),
@@ -434,6 +454,7 @@ class _HttpReportLookup:
         request.setAttribute(attr.CookieLoadControlAttribute, manual)
         request.setAttribute(attr.CookieSaveControlAttribute, manual)
         request.setRawHeader(b'Accept', b'application/json')
+        request.setRawHeader(b'X-Validator-Result-Projection', b'2')
         reply = self._reply = self._network.get(request)
         reply.setReadBufferSize(MAX_REPORT_RESPONSE + 1)
         reply.readyRead.connect(self._check_size)
@@ -541,6 +562,18 @@ def _finish_ack(receiver, session, accepted_at, url):
     return _FinishAck(receiver, session, accepted_at)
 
 
+def _legacy_projection(projection):
+    # v1 has one policy-accounted pre-run bucket; v2 retains timing-only detail.
+    if projection['projectionVersion'] != '2':
+        return projection
+    result = deepcopy(projection)
+    result['projectionVersion'] = '1'
+    for row in result['activity']['security']['verifiedExpected']:
+        if row['scope'] == 'proven_pre_start':
+            row['scope'] = 'approved_pre_run'
+    return result
+
+
 def _read_history(rows, *, archived_entries=None):
     if not isinstance(rows, list):
         return {}
@@ -550,7 +583,13 @@ def _read_history(rows, *, archived_entries=None):
         if report is None:
             continue
         if archived_entries is None:
-            restored = _restore_projection(report, value.get('result'))
+            projection = value.get('result')
+            restored = _restore_projection(report, projection)
+            detail = value.get('result_v2')
+            if restored is not None and isinstance(detail, dict) and detail.get('projectionVersion') == '2':
+                candidate = _restore_projection(report, detail)
+                if candidate is not None and _legacy_projection(detail) == projection:
+                    restored = candidate
             if restored is None and report.status == 'report_ready':
                 report = replace(report, status='report_unconfirmed')
             ack = value.get('finish_ack')
@@ -581,7 +620,9 @@ def _serialize_reports(reports):
         if report.status == 'report_saved':
             entry['status'] = 'report_ready'
         if report.result is not None:
-            entry['result'] = report.result
+            entry['result'] = _legacy_projection(report.result)
+            if report.result['projectionVersion'] == '2':
+                entry['result_v2'] = report.result
         elif report.finish_ack is not None:
             entry['finish_ack'] = report.finish_ack._asdict()
         history.append(entry)

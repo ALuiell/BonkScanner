@@ -230,11 +230,17 @@ class AppearanceRuntimeTests(unittest.TestCase):
         parent = decor.tree.parentWidget()
         self.assertIs(decor.badge.parentWidget(), parent)
         self.assertLess(parent.children().index(decor.tree), parent.children().index(decor.badge))
+        # This is a fixed-phase layering assertion, not a live-clock test.
+        # A queued layout/application-state refresh can otherwise restart the
+        # stopped animation at phase zero during flush (especially offscreen).
         decor.animation.timer.stop()
-        decor.animation.show_phase(.25)
-        flush(self.window)
-        self.assertTrue(decor.badge.light.isVisible())
-        self.assertLess(parent.children().index(decor.badge.light), parent.children().index(decor.badge))
+        decor.animation.wake.stop()
+        with patch.object(decor.animation, "ready", return_value=True), patch.object(decor.animation, "restart"):
+            decor.animation.show_phase(.25)
+            flush(self.window)
+            self.assertEqual(decor.animation.phase, .25)
+            self.assertTrue(decor.badge.light.isVisible())
+            self.assertLess(parent.children().index(decor.badge.light), parent.children().index(decor.badge))
 
     def test_package_parameters_drive_clocks_layout_and_presentation(self):
         from ui.themes.package import ThemePackage

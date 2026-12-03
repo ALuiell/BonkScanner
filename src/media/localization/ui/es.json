@@ -1511,5 +1511,6 @@
   "app.43b1f93c6d2e3342": "Estado del canal",
   "app.86283aa1b6104f1a": "Grupos de módulos conservados",
   "app.d48fe590e2cec4b1": "Observado hasta (ms)",
-  "app.9c4fd2851985dcfe": "Lecturas esperadas verificadas ({p0}): {p1} actuales, {p2} arrastradas"
+  "app.9c4fd2851985dcfe": "Lecturas esperadas verificadas ({p0}): {p1} actuales, {p2} arrastradas",
+  "app.349753213ef0053b": "Confirmado antes del inicio de la partida (solo informe): {p0}"
 }

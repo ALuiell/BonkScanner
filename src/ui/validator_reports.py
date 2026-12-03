@@ -210,8 +210,11 @@ def _result_details(result, channels, levels, outcomes, activity_states, *, deta
             if isinstance(scope, dict):
                 name, current, carried = (_safe_detail(scope.get(key)) for key in ('scope', 'currentReads', 'carriedReads'))
                 if name and current and carried:
-                    lines.append(l10n.tr('Verified expected reads ({p0}): {p1} current, {p2} carried',
-                                         p0=name, p1=current, p2=carried))
+                    if scope.get('scope') == 'proven_pre_start':
+                        lines.append(l10n.tr('Proven before run start (report only): {p0}', p0=carried))
+                    else:
+                        lines.append(l10n.tr('Verified expected reads ({p0}): {p1} current, {p2} carried',
+                                             p0=name, p1=current, p2=carried))
     fields = [str(image_status)]
     for key, label in (('routeStatus', l10n.tr('Route status')), ('loaded', l10n.tr('Loaded')),
                        ('unloaded', l10n.tr('Unloaded')), ('retainedModuleGroups', l10n.tr('Retained module groups')),

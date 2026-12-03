@@ -36,6 +36,10 @@ def enable_validator(controller, base, *, allow_loopback, detach_receipts=None):
         audit_period_scanner_module_read_use=True, scanner_handle_snapshot=game_read_handle_snapshot,
         audit_period_catalogue_read_use=True,
     )
+    # An old receiver rejects an unknown seventeenth Create feature. Require
+    # separate consent for a coordinated, schema-compatible local test pair.
+    if os.environ.get('BONKSCANNER_VALIDATOR_PRE_START_CARRY_TEST') == '1':
+        options['audit_period_pre_start_carry'] = True
     try:
         inspect.signature(controller.enable).bind(base, **options)
     except (TypeError, ValueError):
