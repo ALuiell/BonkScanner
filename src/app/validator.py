@@ -20,6 +20,10 @@ def local_receiver_consented(base, *, allow_loopback):
             and os.environ.get('BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST') == '1')
 
 
+def permitted_operations_preview():
+    return os.environ.get('BONKSCANNER_VALIDATOR_PERMITTED_OPERATIONS_TEST') == '1'
+
+
 def enable_validator(controller, base, *, allow_loopback, detach_receipts=None):
     trace('validator_enable_requested')
     if not local_receiver_consented(base, allow_loopback=allow_loopback):
@@ -40,6 +44,8 @@ def enable_validator(controller, base, *, allow_loopback, detach_receipts=None):
     # separate consent for a coordinated, schema-compatible local test pair.
     if os.environ.get('BONKSCANNER_VALIDATOR_PRE_START_CARRY_TEST') == '1':
         options['audit_period_pre_start_carry'] = True
+    if permitted_operations_preview():
+        options['audit_period_permitted_operations'] = True
     try:
         inspect.signature(controller.enable).bind(base, **options)
     except (TypeError, ValueError):

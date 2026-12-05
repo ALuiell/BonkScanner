@@ -1286,6 +1286,45 @@ def test_proven_pre_start_review_projection_conserves_current_reads(verified):
     assert (result is not None) is (verified <= 1)
 
 
+@pytest.mark.parametrize('damage', [None, 'overcount', 'false_residual', 'legacy_version'])
+def test_permitted_operations_projection_reconciles_mixed_carry(damage):
+    summary, projection = favorable_payload()
+    projection['projectionVersion'] = '3'
+    security = projection['activity']['security']
+    security.update(carriedUnknown=3, issues=['carried_access_unknown'], verifiedExpected=[
+        {'scope': 'proven_pre_start', 'currentReads': 0, 'carriedReads': 1},
+        {'scope': 'scanner_handle', 'currentReads': 0, 'carriedReads': 2},
+    ])
+    if damage == 'overcount':
+        security['verifiedExpected'][1]['carriedReads'] = 3
+    elif damage == 'false_residual':
+        security['unresolvedCarriedReads'] = 1
+    elif damage == 'legacy_version':
+        projection['projectionVersion'] = '2'
+    parsed = _report_result(summary, SESSION, projection)
+    assert (parsed is not None) is (damage is None)
+    if parsed:
+        report = ValidatorReport(url=REPORT, started=CREATED, status='report_ready', **{
+            key: value for key, value in parsed.items() if key != 'status'
+        })
+        assert _read_history(_serialize_reports([report]))[REPORT].result == projection
+
+
+@pytest.mark.parametrize('residual', [(1, 1), (None, None), (0, 1), (None, 1)])
+def test_permitted_operations_projection_preserves_residual_review(residual):
+    summary, projection = v19_payload(outcome='inconclusive')
+    projection['projectionVersion'] = '3'
+    activity = projection['activity']
+    activity.update(status='review', attribution='review', exercisedRights=['read_memory'], findings=[])
+    activity['channels']['fileIntegrity'] = 'no_findings'
+    summary['channelAssessments']['fileIntegrity'].update(status='no_findings', matched=13)
+    activity['security'].update(reads=2, writes=0, carriedUnknown=3, verifiedExpected=[
+        {'scope': 'proven_pre_start', 'currentReads': 0, 'carriedReads': 1},
+        {'scope': 'scanner_handle', 'currentReads': 1, 'carriedReads': 1},
+    ], unresolvedCurrentReads=residual[0], unresolvedCarriedReads=residual[1])
+    assert (_report_result(summary, SESSION, projection) is not None) is (residual in ((1, 1), (None, None)))
+
+
 def test_pre_start_projection_version_and_rollback_history():
     summary, projection = favorable_payload()
     projection["projectionVersion"] = "2"
