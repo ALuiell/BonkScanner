@@ -429,6 +429,21 @@ class ValidatorUITests(unittest.TestCase):
         self.assertEqual(len(self.controller.starts), 1)
         self.assertIs(self.controller.starts[0][1]['audit_period_permitted_operations'], True)
         self.assertNotIn('audit_period_pre_start_carry', self.controller.starts[0][1])
+        self.assertNotIn('audit_period_operation_evidence_v2', self.controller.starts[0][1])
+
+    def test_operation_evidence_v2_requires_candidate_opt_in(self):
+        with patch.dict(os.environ, {
+            'BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST': '1',
+            'BONKSCANNER_VALIDATOR_PERMITTED_OPERATIONS_TEST': '1',
+            'BONKSCANNER_VALIDATOR_OPERATION_EVIDENCE_V2_TEST': '1',
+        }, clear=True):
+            tab = self.tab()
+            tab.url.setText('http://127.0.0.1:1234')
+            tab.local_test.setChecked(True)
+            tab.enable.click()
+        self.assertEqual(len(self.controller.starts), 1)
+        self.assertIs(self.controller.starts[0][1]['audit_period_operation_evidence_v2'], True)
+        self.assertNotIn('audit_period_pre_start_carry', self.controller.starts[0][1])
 
     def test_incompatible_profile_is_visible_for_manual_and_autostart_refusal(self):
         message = 'Installed Validator does not support the required local test profile.'

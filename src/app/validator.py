@@ -46,6 +46,8 @@ def enable_validator(controller, base, *, allow_loopback, detach_receipts=None):
         options['audit_period_pre_start_carry'] = True
     if permitted_operations_preview():
         options['audit_period_permitted_operations'] = True
+        if os.environ.get('BONKSCANNER_VALIDATOR_OPERATION_EVIDENCE_V2_TEST') == '1':
+            options['audit_period_operation_evidence_v2'] = True
     try:
         inspect.signature(controller.enable).bind(base, **options)
     except (TypeError, ValueError):
