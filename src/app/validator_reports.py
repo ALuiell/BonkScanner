@@ -294,12 +294,9 @@ def _valid_projection_details(projection):
             or not _exact_dict(image['loss'], 'modulesOmitted dropped decodeErrors unassigned')
             or not all(_count(value, nullable=True) for value in image['loss'].values())):
         return False
-    # The intermediate VAL-026 receiver used v1 with the timing-only scope.
-    # Accept only that known extension after full validation; normalize it
-    # to v2 locally so subsequent history writes are rollback-compatible.
     if version == '3':
         return security is not None
-    return version in (('1', '2') if proven else ('1',))
+    return version == ('2' if proven else '1')
 
 
 def _valid_reconciled_security(security, scopes):
@@ -392,9 +389,6 @@ def _projection_result(projection, session_id):
                                              or sum(row['currentReads'] for row in security['verifiedExpected']) != security['reads']
                                              or sum(row['carriedReads'] for row in security['verifiedExpected']) != security['carriedUnknown']))):
         return None
-    if (projection['projectionVersion'] == '1' and security is not None
-            and any(row['scope'] == 'proven_pre_start' for row in security['verifiedExpected'])):
-        projection = dict(projection, projectionVersion='2')
     return {
         'status': status, 'assessment': outcome, 'assessment_version': '19',
         'sensor_quality': levels, 'activity': tuple((name, channels[name]) for name in ACTIVITY_CHANNELS),
@@ -605,8 +599,8 @@ def _finish_ack(receiver, session, accepted_at, url):
 
 
 def _legacy_projection(projection):
-    # v1 has one policy-accounted pre-run bucket and allows only unknown or
-    # fully resolved residual counts.
+    # Read-only check for previously saved dual-projection history rows.
+    # New rows retain the exact validated receiver result instead.
     if projection['projectionVersion'] == '1':
         return projection
     result = deepcopy(projection)
@@ -678,10 +672,7 @@ def _serialize_reports(reports):
         if report.status == 'report_saved':
             entry['status'] = 'report_ready'
         if report.result is not None:
-            entry['result'] = _legacy_projection(report.result)
-            version = report.result['projectionVersion']
-            if version in ('2', '3'):
-                entry['result_v' + version] = report.result
+            entry['result'] = report.result
         elif report.finish_ack is not None:
             entry['finish_ack'] = report.finish_ack._asdict()
         history.append(entry)

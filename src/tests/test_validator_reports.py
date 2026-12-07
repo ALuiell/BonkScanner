@@ -1331,7 +1331,10 @@ def test_permitted_operations_projection_reconciles_mixed_carry(damage):
         report = ValidatorReport(url=REPORT, started=CREATED, status='report_ready', **{
             key: value for key, value in parsed.items() if key != 'status'
         })
-        assert _read_history(_serialize_reports([report]))[REPORT].result == projection
+        rows = _serialize_reports([report])
+        assert rows[0]['result'] == projection
+        assert 'result_v2' not in rows[0] and 'result_v3' not in rows[0]
+        assert _read_history(rows)[REPORT].result == projection
 
 
 @pytest.mark.parametrize('residual', [(1, 1), (None, None), (0, 1), (None, 1)])
@@ -1349,7 +1352,7 @@ def test_permitted_operations_projection_preserves_residual_review(residual):
     assert (_report_result(summary, SESSION, projection) is not None) is (residual in ((1, 1), (None, None)))
 
 
-def test_pre_start_projection_version_and_rollback_history():
+def test_pre_start_projection_version_and_single_result_history():
     summary, projection = favorable_payload()
     projection["projectionVersion"] = "2"
     security = projection["activity"]["security"]
@@ -1358,7 +1361,7 @@ def test_pre_start_projection_version_and_rollback_history():
     parsed = _report_result(summary, SESSION, projection)
     assert parsed is not None
     intermediate = dict(projection, projectionVersion="1")
-    assert _report_result(summary, SESSION, intermediate) == parsed
+    assert _report_result(summary, SESSION, intermediate) is None
     malformed = deepcopy(intermediate)
     malformed["activity"]["security"]["verifiedExpected"][0]["carriedReads"] = 2
     assert _report_result(summary, SESSION, malformed) is None
@@ -1366,25 +1369,27 @@ def test_pre_start_projection_version_and_rollback_history():
         key: value for key, value in parsed.items() if key != "status"
     })
     rows = _serialize_reports([report])
-    assert rows[0]["result_v2"] == projection
-    transitional_rows = [dict(rows[0], result=intermediate)]
-    del transitional_rows[0]["result_v2"]
-    restored_intermediate = _read_history(transitional_rows)[REPORT]
-    assert restored_intermediate.status == "report_saved" and restored_intermediate.result == projection
-    assert _serialize_reports([restored_intermediate]) == rows
-    legacy = rows[0]["result"]
-    assert legacy["projectionVersion"] == "1"
-    assert legacy["eligibility"] == projection["eligibility"]
-    assert legacy["activity"]["security"]["verifiedExpected"] == [
-        {"scope": "approved_pre_run", "currentReads": 0, "carriedReads": 3}]
-    assert _report_result(summary, SESSION, legacy) is not None
+    assert rows[0]["result"] == projection
+    assert "result_v2" not in rows[0] and "result_v3" not in rows[0]
     restored = _read_history(rows)[REPORT]
     assert restored.status == "report_saved" and restored.result == projection
-    old_rows = deepcopy(rows)
-    del old_rows[0]["result_v2"]
+    assert _serialize_reports([restored]) == rows
+
+    # The historic dual-row reader is bounded and never writes a second result.
+    legacy = deepcopy(projection)
+    legacy["projectionVersion"] = "1"
+    legacy["activity"]["security"]["verifiedExpected"] = [
+        {"scope": "approved_pre_run", "currentReads": 0, "carriedReads": 3}]
+    assert _report_result(summary, SESSION, legacy) is not None
+    old_rows = [dict(rows[0], result=legacy, result_v2=projection)]
     restored = _read_history(old_rows)[REPORT]
-    assert restored.status == "report_saved" and restored.result == legacy
-    bad_rows = deepcopy(rows)
+    assert restored.status == "report_saved" and restored.result == projection
+    assert _serialize_reports([restored]) == rows
+    bad_rows = deepcopy(old_rows)
     bad_rows[0]["result_v2"]["activity"]["security"]["issues"] = []
     restored = _read_history(bad_rows)[REPORT]
     assert restored.status == "report_saved" and restored.result == legacy
+    assert _serialize_reports([restored])[0]["result"] == legacy
+
+    interim_rows = [dict(rows[0], result=intermediate)]
+    assert _read_history(interim_rows)[REPORT].result is None
