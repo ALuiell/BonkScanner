@@ -189,6 +189,13 @@ def _exact_dict(value, keys):
     return isinstance(value, dict) and set(value) == set(keys.split())
 
 
+def _unique_json_fields(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("duplicate report field")
+    return value
+
+
 def _count(value, *, nullable=False):
     return (nullable and value is None) or type(value) is int and 0 <= value <= (1 << 53) - 1
 
@@ -359,7 +366,8 @@ def _projection_result(projection, session_id):
             or (status == 'report_ready' and (type(sufficient) is not bool or outcome is None
                                             or decision not in ('favorable', 'not_favorable')))
             or (status != 'report_ready' and decision not in ('pending', 'not_favorable'))
-            or (decision == 'pending' and (outcome is not None or grade is not None))
+            or (decision != 'favorable' and grade is not None)
+            or (decision == 'pending' and outcome is not None)
             or (decision == 'favorable' and (outcome != 'no_findings' or sufficient is not True
                                              or grade not in ('full', 'qualified')
                                              or activity_status != 'no_findings'
@@ -516,9 +524,9 @@ class _HttpReportLookup:
         content_type = bytes(reply.rawHeader('Content-Type')).partition(b';')[0].strip().lower()
         if status == 200 and error == QNetworkReply.NoError and content_type == b'application/json':
             try:
-                payload = json.loads(bytes(reply.readAll()))
-                if isinstance(payload, dict):
-                    result = _report_result(payload.get('summary'), self._session, payload.get('result'))
+                payload = json.loads(bytes(reply.readAll()), object_pairs_hook=_unique_json_fields)
+                if _exact_dict(payload, 'summary result'):
+                    result = _report_result(payload['summary'], self._session, payload['result'])
             except (ValueError, RecursionError):
                 pass
         self._complete(result, received_at=received_at)

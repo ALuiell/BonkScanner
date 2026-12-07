@@ -682,6 +682,30 @@ def test_report_lookup_starts_with_versioned_public_endpoint_and_never_follows_r
     assert fetch_over_loopback(qtbot, url) is None
 
 
+@pytest.mark.parametrize('damage', ['duplicate_result', 'extra_field', 'unearned_grade'])
+def test_report_lookup_rejects_ambiguous_envelope_or_inconsistent_grade(qtbot, report_server, damage):
+    base, routes, _ = report_server
+    summary, projection = v19_payload()
+    envelope = {'summary': summary, 'result': projection}
+    if damage == 'extra_field':
+        envelope['private'] = {}
+    elif damage == 'unearned_grade':
+        projection['eligibility']['quality'] = 'qualified'
+    raw = json.dumps(envelope).encode()
+    if damage == 'duplicate_result':
+        raw = b'{"result":null,' + raw[1:]
+
+    def response(handler):
+        handler.send_response(200)
+        handler.send_header('Content-Type', 'application/json')
+        handler.send_header('Content-Length', str(len(raw)))
+        handler.end_headers()
+        handler.wfile.write(raw)
+
+    routes[f'/v3/sessions/{SESSION}/result-v1'] = response
+    assert fetch_over_loopback(qtbot, f'{base}/reports/{SESSION}') is None
+
+
 @pytest.mark.parametrize(('status', 'pin', 'include_projection', 'expected'), [
     (404, '18', False, 'missing'),
     (404, '19', False, 'missing'),
