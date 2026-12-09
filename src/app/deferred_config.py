@@ -21,7 +21,7 @@ class DeferredConfigSaves:
         self._pending = {}
         self._thread = None
         self._closing = False
-        self._error = ""
+        self._errors = {}
         self._due = 0.0
 
     def request(self, path, value, on_error=None):
@@ -49,7 +49,7 @@ class DeferredConfigSaves:
 
     def result(self):
         with self._condition:
-            return self._error
+            return "; ".join(dict.fromkeys(self._errors.values()))
 
     def is_closing(self):
         with self._condition:
@@ -82,10 +82,16 @@ class DeferredConfigSaves:
                     result = config.save_config(candidate)
                     if not result.success:
                         raise OSError(result.reason)
+                    # A full committed snapshot may resolve an earlier failed
+                    # key, but must not hide failures for other unsaved keys.
+                    with self._condition:
+                        for key in tuple(self._errors):
+                            if key in candidate and key in config.user_config and candidate[key] == config.user_config[key]:
+                                del self._errors[key]
             except Exception as exc:
                 error = str(exc) or type(exc).__name__
                 with self._condition:
-                    self._error = error
+                    self._errors.update((key, error) for key in pending)
                 log_runtime_event("configuration.deferred_save_failed", error=error)
                 for _value, on_error in pending.values():
                     if on_error is not None:

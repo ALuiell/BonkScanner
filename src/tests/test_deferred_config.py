@@ -1,6 +1,7 @@
 from copy import deepcopy
 import threading
 import time
+import unittest
 from unittest.mock import patch
 
 import src  # noqa: F401
@@ -196,3 +197,39 @@ def test_deferred_recording_threshold_is_immediately_readable():
         assert minimum_snapshot_count() == 9
     sync.assert_not_called()
     assert queued.call_args.args[:2] == (("recordings_minimum_snapshot_count",), 9)
+
+class DeferredConfigRecoveryTests(unittest.TestCase):
+    def _exercise(self, recover_failed_key):
+        repo = Repository({"a": 0, "b": 0})
+        live = {"a": 1, "b": 0}
+        failure_reported = threading.Event()
+        calls = []
+
+        def commit(candidate):
+            calls.append(deepcopy(candidate))
+            if len(calls) == 1:
+                return config.ConfigSaveResult(False, "transient")
+            repo.data = deepcopy(candidate)
+            return config.ConfigSaveResult(True)
+
+        with patch.object(config, "config_lock", threading.RLock()), patch.object(config, "_repository", repo), patch.object(config, "user_config", live), patch.object(config, "save_config", commit), patch("app.deferred_config.log_runtime_event"):
+            saver = DeferredConfigSaves(delay=0)
+            try:
+                saver.request(("a",), 1, lambda _error: failure_reported.set())
+                self.assertTrue(failure_reported.wait(3))
+                self.assertEqual(saver.result(), "transient")
+                live["b"] = 2
+                saver.request(("b",), 2)
+                if recover_failed_key:
+                    live["a"] = 3
+                    saver.request(("a",), 3)
+            finally:
+                finish(saver)
+            self.assertEqual(repo.data, {"a": 3 if recover_failed_key else 0, "b": 2})
+            self.assertEqual(saver.result(), "" if recover_failed_key else "transient")
+
+    def test_successful_retry_clears_resolved_failure(self):
+        self._exercise(True)
+
+    def test_unrelated_success_keeps_unresolved_failure(self):
+        self._exercise(False)
