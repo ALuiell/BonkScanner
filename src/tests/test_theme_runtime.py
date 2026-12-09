@@ -231,8 +231,12 @@ class AppearanceRuntimeTests(unittest.TestCase):
         self.assertIs(decor.badge.parentWidget(), parent)
         self.assertLess(parent.children().index(decor.tree), parent.children().index(decor.badge))
         decor.animation.timer.stop()
+        # Hold the real burst clock in its waiting state while forcing a
+        # frame. A queued layout refresh may otherwise restart at phase 0.
+        decor.animation.wake.start(60000)
         decor.animation.show_phase(.25)
         flush(self.window)
+        self.assertEqual(decor.animation.phase, .25)
         self.assertTrue(decor.badge.light.isVisible())
         self.assertLess(parent.children().index(decor.badge.light), parent.children().index(decor.badge))
 
