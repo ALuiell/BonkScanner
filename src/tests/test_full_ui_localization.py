@@ -181,7 +181,7 @@ def test_collapsed_rail_translates_captions_and_keeps_action_names(language_ui):
 
 
 def test_timeline_names_and_powerup_details_follow_language_without_changing_history(language_ui):
-    from PySide6.QtCore import QRectF
+    from PySide6.QtCore import QPointF, QRectF
     from app.vod_library import TIMELINE_EXPANDED
     from core.powerup_history import PowerupHistory, PowerupObservation, RecordedEffect
     from projections.powerup_history import PowerupProjection
@@ -206,7 +206,8 @@ def test_timeline_names_and_powerup_details_follow_language_without_changing_his
     for code in SUPPORTED_LANGUAGES:
         switch(code, service)
         assert service.translator.game_name("items", "Anvil") in str(glyph.tooltip)
-        assert row.entries[0][4].startswith(service.translator.game_name("powerups", "Rage"))
+        row.grab()
+        assert row.tooltip_at(QPointF(4, 8)).startswith(service.translator.game_name("powerups", "Rage"))
         assert legend._name.text() == ("DMG" if code == "en" else service.translator.game_name("stats", "Damage"))
         assert expanded.toolTip() == expanded.accessibleName() == str(i18n.tr("Expanded timeline"))
         assert expanded.isChecked() and not expanded.text()

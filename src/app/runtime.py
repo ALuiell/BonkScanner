@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import FIRST_COMPLETED, wait
 from dataclasses import dataclass
 import inspect
 from typing import Any, Callable
@@ -11,6 +12,7 @@ from app.active_recording_feed import ActiveRecordingFeed
 from app.coordinator import AppCoordinator
 from app.player_stats_memory import PlayerStatsMemory
 from app.player_stats_refresh import PlayerStatsRefresh
+from app.player_sample_worker import PlayerSampleWorker
 from app.refresh_tasks import (
     RefreshTasks,
     build_refresh_coordinator,
@@ -55,6 +57,7 @@ class AppRuntimePorts:
     wait_background_threads: Callable[..., Any]
     close_overlay_server: Callable[..., Any]
     roll_analytics_collection_active: Callable[[], bool] = lambda: False
+    post_to_ui: Callable[[Callable[[], None]], bool] | None = None
 
 
 class AppRuntime:
@@ -62,6 +65,7 @@ class AppRuntime:
 
     def __init__(self, coordinator: Any, ports: AppRuntimePorts) -> None:
         self.coordinator = coordinator
+        self._map_transition = coordinator.map_transition
         self.ports = ports
         self.snapshot_store = coordinator.snapshot_store
         self.live_run_tracker = coordinator.live_run_tracker
@@ -71,6 +75,9 @@ class AppRuntime:
         self._started = False
         self._shutdown_report: ShutdownReport | None = None
         self._shutdown_errors: list[tuple[str, str]] = []
+        self._shutdown_jobs: dict[str, Any] | None = None
+        self._shutdown_io_finished = False
+        self._shutdown_timeouts: list[str] = []
 
         self.player_stats_memory = PlayerStatsMemory(
             read_stats_client=lambda: coordinator.player_stats_client,
@@ -88,6 +95,7 @@ class AppRuntime:
             write_disabled_items_cache=ports.write_disabled_items_cache,
             read_disabled_items_refresh_pending=ports.read_disabled_items_refresh_pending,
             write_disabled_items_refresh_pending=ports.write_disabled_items_refresh_pending,
+            map_transition_recovery_grace=self._map_transition.recovery_grace_active,
         )
         self.run_lifecycle = RunLifecycle(
             read_activity_state=lambda context=None: self.player_stats_memory._read_player_stats_runtime_activity_state_safe(context),
@@ -108,6 +116,8 @@ class AppRuntime:
             reset_snapshot_buffer=ports.reset_snapshot_buffer,
             read_character_identity=self._read_character_identity,
             active_recording_feed=lambda: self.active_recording_feed,
+            recording_generation=self._map_transition.recording_generation,
+            abandoned_restart_count=self._map_transition.abandoned_restart_count,
         )
         self.refresh_tasks = RefreshTasks(
             memory=lambda: self.player_stats_memory,
@@ -127,6 +137,7 @@ class AppRuntime:
             build_progression_service=lambda: coordinator.build_progression_service,
             roll_analytics_service=lambda: coordinator.roll_analytics,
             roll_analytics_collection_active=ports.roll_analytics_collection_active,
+            map_transition_active=self._map_transition.active,
         )
         self.refresh_coordinator = build_refresh_coordinator(
             self.refresh_tasks,
@@ -154,6 +165,7 @@ class AppRuntime:
                 coordinator, "player_stats_game_data_client", value
             ),
             active_recording_feed=lambda: self.active_recording_feed,
+            map_generation=self._map_transition.generation,
         )
         coordinator.player_stats_memory = self.player_stats_memory
         coordinator.run_lifecycle = self.run_lifecycle
@@ -193,6 +205,11 @@ class AppRuntime:
         if self._started:
             return
         self._started = True
+        if self.ports.post_to_ui is not None:
+            self.player_stats_refresh.use_background_sampler(
+                PlayerSampleWorker(map_transition_recovery_grace=self._map_transition.recovery_grace_active),
+                self.ports.post_to_ui,
+            )
         self.coordinator.start_refresh_loop(
             tick=self.player_stats_refresh.tick,
             schedule=schedule,
@@ -216,25 +233,87 @@ class AppRuntime:
     def diagnostics(self) -> tuple[Any, ...]:
         return self.refresh_coordinator.diagnostics()
 
+    def begin_shutdown_io(self, deadline: ShutdownDeadline) -> None:
+        if self._shutdown_jobs is not None:
+            return
+        self._step("refresh_loop", self.coordinator.stop_refresh_loop)
+        self._shutdown_jobs = {
+            "player_sample": self._step("player_sample", self.player_stats_refresh.stop_sampling),
+            "vod_recorder": self._step("vod_recorder", self.vod_capture.begin_stop_for_shutdown),
+        }
+
+    def poll_shutdown_io(self, deadline: ShutdownDeadline) -> bool:
+        jobs = self._shutdown_jobs
+        other_pending = False
+        for name in ("player_sample", "vod_recorder"):
+            if name not in jobs:
+                continue
+            job = jobs[name]
+            if job is not None and not job.done():
+                if not deadline.expired():
+                    other_pending = True
+                    continue
+                self._shutdown_timeouts.append(name)
+            elif name == "vod_recorder":
+                self._finish_recording_shutdown(job)
+            elif job is not None:
+                self._step(name, job.result)
+            del jobs[name]
+        self._shutdown_io_finished = not other_pending
+        return self._shutdown_io_finished
+
+    def _finish_recording_shutdown(self, job):
+        if job is not None:
+            self._step("vod_recorder.write", job.result)
+            self._step("vod_recorder", lambda: self.vod_capture.stop_recording(
+                refresh_live_stats=False,
+                finalize_snapshot=False,
+                refresh_library=False,
+                completed_stop=job,
+            ))
+        self._step("vod_recorder.close", self.vod_recorder.close)
+
+    def _wait_shutdown_job(self, name, job, deadline):
+        if job is None:
+            return True
+        done, _ = wait((job,), timeout=deadline.remaining_seconds())
+        if done:
+            return True
+        self._shutdown_timeouts.append(name)
+        return False
+
     def shutdown(self, deadline: ShutdownDeadline) -> ShutdownReport:
         if self._shutdown_report is not None:
             return self._shutdown_report
+        # A system quit can leave the polling loop before the close job finishes.
+        # The normal window-close path reaches this point with every job settled.
+        if self._shutdown_jobs is not None and not self._shutdown_io_finished:
+            while not self.poll_shutdown_io(deadline):
+                pending = [job for job in self._shutdown_jobs.values() if job is not None and not job.done()]
+                # Recheck the shared deadline even when a worker never resolves.
+                wait(pending, timeout=min(.05, deadline.remaining_seconds()), return_when=FIRST_COMPLETED)
         timed_out: list[str] = []
         self._step("hotkeys", self.ports.stop_hotkeys)
-        self._step("refresh_loop", self.coordinator.stop_refresh_loop)
+        if self._shutdown_jobs is None:
+            self._step("refresh_loop", self.coordinator.stop_refresh_loop)
+            sampling = self._step("player_sample", self.player_stats_refresh.stop_sampling)
+            if sampling is not None and self._wait_shutdown_job("player_sample", sampling, deadline):
+                self._step("player_sample", sampling.result)
         overlay_result = self._step(
             "in_game_overlay", lambda: self._with_deadline(self.ports.stop_in_game_overlay, deadline)
         )
         timed_out.extend(f"in_game_overlay.{name}" for name in self._pending(overlay_result))
-        self._step(
-            "vod_recorder",
-            lambda: self.vod_capture.stop_recording(
-                refresh_live_stats=False,
-                refresh_library=False,
-            )
-            if self.vod_recorder.is_recording
-            else self.vod_recorder.close(),
-        )
+        if self._shutdown_jobs is None:
+            if self.vod_recorder.is_recording and hasattr(self.vod_recorder, "begin_stop"):
+                job = self._step("vod_recorder", self.vod_capture.begin_stop_for_shutdown)
+                if self._wait_shutdown_job("vod_recorder", job, deadline):
+                    self._finish_recording_shutdown(job)
+            elif self.vod_recorder.is_recording:
+                self._step("vod_recorder", lambda: self.vod_capture.stop_recording(
+                    refresh_live_stats=False, refresh_library=False,
+                ))
+            else:
+                self._step("vod_recorder", self.vod_recorder.close)
         if self.vod_library is not None:
             library_result = self._step(
                 "vod_library", lambda: self.vod_library.shutdown(deadline)
@@ -270,7 +349,7 @@ class AppRuntime:
             )
         self._shutdown_report = ShutdownReport(
             errors=tuple(self._shutdown_errors),
-            timed_out_resources=tuple(dict.fromkeys(timed_out)),
+            timed_out_resources=tuple(dict.fromkeys(timed_out + self._shutdown_timeouts)),
             elapsed_ms=deadline.elapsed_ms(),
         )
         return self._shutdown_report

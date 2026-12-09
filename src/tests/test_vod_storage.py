@@ -6,6 +6,7 @@ from infra import vod_storage as vod_storage
 
 from types import SimpleNamespace
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -46,6 +47,36 @@ def capture(recorder, stats, *values, **fields):
 
 
 class VodStorageTests(unittest.TestCase):
+    def test_background_capture_drains_in_order_before_summary(self):
+        release_writer = threading.Event()
+        first_write_started = threading.Event()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            recorder = VodRecorder(vods_dir=Path(temp_dir), write_in_background=True)
+            path = recorder.start()
+            write_record = recorder._write_record
+
+            def stalled_write(record, **kwargs):
+                if record.get("mob_kills") == 3:
+                    first_write_started.set()
+                    if not release_writer.wait(timeout=5):
+                        raise TimeoutError("test did not release the writer")
+                write_record(record, **kwargs)
+
+            recorder._write_record = stalled_write
+            try:
+                capture(recorder, {}, mob_kills=3)
+                self.assertTrue(first_write_started.wait(timeout=2))
+                capture(recorder, {}, mob_kills=8)
+                completion = recorder.begin_stop()
+                self.assertFalse(completion.done())
+                release_writer.set()
+                self.assertEqual(completion.result(timeout=2), "kept")
+                loaded = load_vod(path)
+                self.assertEqual([snap.mob_kills for snap in loaded.snapshots], [3, 8])
+            finally:
+                release_writer.set()
+                recorder.close()
+
     def test_effective_weapon_values_are_frozen_per_recorded_snapshot(self) -> None:
         weapon = WeaponSnapshot(
             weapon_id=7, name="Aegis", level=2, upgrade_stat_ids=(12, 18),
@@ -125,7 +156,14 @@ class VodStorageTests(unittest.TestCase):
             1_000: "1K",
             10_000: "10K",
             970_000: "970K",
+            999_999: "999K",
+            1_000_000: "1M",
+            1_010_000: "1.01M",
+            1_100_000: "1.1M",
+            1_159_999: "1.15M",
+            1_999_999: "1.99M",
             16_000_000: "16M",
+            123_450_000: "123.45M",
         }
         for value, display in expected.items():
             with self.subTest(value=value):
@@ -168,7 +206,7 @@ class VodStorageTests(unittest.TestCase):
             capture(recorder,
                 {},
                 character_passive=passive,
-                mob_kills=970_000,
+                mob_kills=1_150_000,
             )
             # A disappearing process can expose a reset counter during the
             # best-effort final capture. The completed name keeps the run max.
@@ -178,7 +216,7 @@ class VodStorageTests(unittest.TestCase):
             loaded = load_vod(path)
             self.assertRegex(
                 loaded.metadata.name,
-                r"^Dice 970K \d{4}-\d{2}-\d{2} ",
+                r"^Dice 1\.15M \d{4}-\d{2}-\d{2} ",
             )
             self.assertEqual(load_vod_metadata(path).name, loaded.metadata.name)
             self.assertEqual(loaded.metadata.character_id, 18)

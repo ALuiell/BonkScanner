@@ -4,12 +4,21 @@ from ui import i18n as l10n
 
 import os
 import sys
+import time
+from dataclasses import replace
 
-from PySide6.QtCore import QByteArray, QRect, Qt
+from PySide6.QtCore import QByteArray, QRect, Qt, QTimer
 from PySide6.QtGui import QCloseEvent, QIcon
 from PySide6.QtWidgets import QApplication, QDialog
 
 from app import config
+from app.deferred_config import (
+    begin_config_save_shutdown,
+    config_save_shutdown_complete,
+    config_save_shutdown_result,
+    request_config_save,
+    start_config_saves,
+)
 from app.runtime import AppRuntime, AppRuntimePorts
 from app.supporter_access import SupporterAccessController
 from app.version import CURRENT_VERSION
@@ -82,6 +91,8 @@ class MegabonkApp:
         return app
 
     def __init__(self, *, terminate_process=None):
+        start_config_saves()
+        self._config_saves_started = True
         self._ensure_qt_application()
         self.window = _AppWindow(self)
         self._window_shown = False
@@ -311,6 +322,7 @@ class MegabonkApp:
             stop_twitch=self.stop_twitch_bot,
             wait_background_threads=self._wait_for_background_threads,
             close_overlay_server=self.close_overlay_server,
+            post_to_ui=self.marshal_to_ui,
         )
         self.runtime = AppRuntime.create(
             ports=runtime_ports,
@@ -945,13 +957,15 @@ class MegabonkApp:
     # the roadmap's rollback condition is about the *shell* needing forwarding
     # to stay compatible, and these have named callers in the layer below.
     #
-    # The body is `gui_layout._is_tab_active`, the free function the router
-    # uses too, so the app and the router cannot answer the same question
-    # differently -- and `self.tabview` is declared by `__init__`, so neither
-    # is a hidden read.
+    # A selected Live page can still be building behind its loading ring.
     def _is_live_stats_tab_active(self) -> bool:
         view = getattr(self, "_player_stats_view", None)
-        return _is_tab_active(self.tabview, "Live") and getattr(view, "is_ready", True)
+        return (
+            self.window.isVisible()
+            and not self.window.isMinimized()
+            and _is_tab_active(self.tabview, "Live")
+            and getattr(view, "is_ready", True)
+        )
 
     def _is_overlay_tab_active(self) -> bool:
         return _is_tab_active(self.tabview, "OBS")
@@ -981,7 +995,7 @@ class MegabonkApp:
     def update_player_stats_timer(self) -> None:
         return self.runtime.player_stats_refresh.tick()
 
-    def refresh_live_player_stats_now(self, **kwargs) -> bool:
+    def refresh_live_player_stats_now(self, **kwargs):
         return self.runtime.player_stats_refresh.refresh_now(**kwargs)
 
     # -- the four recording-tab delegators (steps 21c/21d), deleted at 26 ---
@@ -1084,15 +1098,25 @@ class MegabonkApp:
             return report.completed if report is not None else not bool(
                 self.__dict__.get("_shutdown_errors", ())
             )
-        if self.__dict__.get("_window_shown", False):
+        if self.__dict__.get("_window_shown", False) and not self.__dict__.get("_async_close_io", False):
             self._save_window_placement()
         self._is_shutting_down = True
         appearance = getattr(self, "_appearance_runtime", None)
         if appearance is not None:
             appearance.dispose()
-        deadline = ShutdownDeadline.after()
+        deadline = self.__dict__.get("_pending_shutdown_deadline") or ShutdownDeadline.after()
         log_runtime_event("application.shutdown.begin")
+        config_saves_started = self.__dict__.get("_config_saves_started", False)
+        if config_saves_started:
+            begin_config_save_shutdown()
         report = self.runtime.shutdown(deadline)
+        if config_saves_started:
+            while not config_save_shutdown_complete() and not deadline.expired():
+                time.sleep(min(.025, deadline.remaining_seconds()))
+            if not config_save_shutdown_complete():
+                report = replace(report, timed_out_resources=(*report.timed_out_resources, "config_save"))
+            elif error := config_save_shutdown_result():
+                report = replace(report, errors=(*report.errors, ("config_save", error)))
         self._shutdown_report = report
         log_runtime_event(
             "application.shutdown.resources_stopped",
@@ -1239,18 +1263,23 @@ class MegabonkApp:
     def _save_window_placement(self) -> None:
         if not self.__dict__.get("_window_shown", False):
             return
+        placement = self.__dict__.get("_pending_window_placement")
+        if placement is None:
+            placement = self._capture_window_placement()
+        if placement is not None and placement != config.user_config.get(self._WINDOW_PLACEMENT_KEY):
+            config.update_config(lambda candidate: candidate.update(
+                {self._WINDOW_PLACEMENT_KEY: placement}))
+
+    def _capture_window_placement(self):
         rect = self.window.normalGeometry()
         screen = self.window.screen()
         if not rect.isValid() or screen is None:
-            return
-        placement = {
+            return None
+        return {
             "screen": screen.name(),
             "rect": [rect.x(), rect.y(), rect.width(), rect.height()],
             "geometry": bytes(self.window.saveGeometry().toBase64()).decode("ascii"),
         }
-        if placement != config.user_config.get(self._WINDOW_PLACEMENT_KEY):
-            config.update_config(lambda candidate: candidate.update(
-                {self._WINDOW_PLACEMENT_KEY: placement}))
 
     def _restore_window_placement(self) -> None:
         screens = QApplication.screens()
@@ -1301,6 +1330,18 @@ class MegabonkApp:
         if self.__dict__.get("_is_shutting_down", False):
             return
         name = self._current_window_state_name()
+        minimized = self.window.isMinimized()
+        was_minimized = self.__dict__.get("_window_was_minimized", False)
+        self._window_was_minimized = minimized
+        if was_minimized and not minimized:
+            router = self.__dict__.get("_tab_router")
+            if router is not None:
+                resume_loading = getattr(self.tabview.currentWidget(), "resume_loading", None)
+                if callable(resume_loading):
+                    resume_loading()
+                if router.is_live_stats_tab_active():
+                    self._player_stats_view.refresh_player_stats_timeline_ui()
+                router.on_right_tab_changed()
         if not name or name == config.user_config.get(self._WINDOW_STATE_KEY):
             return
         config.user_config[self._WINDOW_STATE_KEY] = name
@@ -1324,10 +1365,42 @@ class MegabonkApp:
         if self._close_in_progress:
             event.accept()
             return
-        if self._is_shutting_down:
+        if self._is_shutting_down or self.__dict__.get("_close_io_pending", False):
             event.ignore()
             return
         handler = self._close_protocol_handler or getattr(self, "on_closing", None)
+        begin_io = getattr(getattr(self, "runtime", None), "begin_shutdown_io", None)
+        if callable(begin_io) and callable(handler) and handler == self.on_closing:
+            # Flush queued settings and recording I/O without blocking Qt.
+            event.ignore()
+            if self.__dict__.get("_window_shown", False):
+                self._pending_window_placement = self._capture_window_placement()
+            self._close_io_pending = True
+            self._pending_shutdown_deadline = ShutdownDeadline.after()
+            self._async_close_io = True
+            placement = self.__dict__.get("_pending_window_placement")
+            if placement is not None and placement != config.user_config.get(self._WINDOW_PLACEMENT_KEY):
+                config.user_config[self._WINDOW_PLACEMENT_KEY] = placement
+                if not config.profile_read_only_reason():
+                    request_config_save((self._WINDOW_PLACEMENT_KEY,), placement)
+            begin_config_save_shutdown()
+            begin_io(self._pending_shutdown_deadline)
+            self.window.hide()
+
+            def poll_close_io() -> None:
+                deadline = self._pending_shutdown_deadline
+                io_finished = self.runtime.poll_shutdown_io(deadline)
+                if not deadline.expired() and (not io_finished or not config_save_shutdown_complete()):
+                    QTimer.singleShot(25, poll_close_io)
+                    return
+                try:
+                    handler()
+                finally:
+                    # A hidden window does not emit lastWindowClosed.
+                    self.qt_app.quit()
+
+            QTimer.singleShot(0, poll_close_io)
+            return
         if callable(handler):
             event.ignore()
             try:
@@ -1343,14 +1416,14 @@ class MegabonkApp:
         event.accept()
 
     def after(self, delay_ms: int, callback):
-        if self.__dict__.get("_is_shutting_down", False):
+        if self.__dict__.get("_is_shutting_down", False) or self.__dict__.get("_close_io_pending", False):
             return None
         invoker = self.__dict__.get("_invoker")
         if invoker is None:
             return None
 
         def run_if_alive() -> None:
-            if not self.__dict__.get("_is_shutting_down", False):
+            if not self.__dict__.get("_is_shutting_down", False) and not self.__dict__.get("_close_io_pending", False):
                 callback()
 
         try:
@@ -1366,14 +1439,14 @@ class MegabonkApp:
 
     def marshal_to_ui(self, callback) -> bool:
         """Queue a guarded UI callback, or drop it once teardown has begun."""
-        if self.__dict__.get("_is_shutting_down", False):
+        if self.__dict__.get("_is_shutting_down", False) or self.__dict__.get("_close_io_pending", False):
             return False
         invoker = self.__dict__.get("_invoker")
         if invoker is None:
             return False
 
         def run_if_alive() -> None:
-            if not self.__dict__.get("_is_shutting_down", False):
+            if not self.__dict__.get("_is_shutting_down", False) and not self.__dict__.get("_close_io_pending", False):
                 callback()
 
         try:

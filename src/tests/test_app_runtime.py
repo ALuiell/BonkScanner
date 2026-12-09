@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+from concurrent.futures import Future
+from pathlib import Path
+
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from app.map_transition import MapTransition
 from app.runtime import AppRuntime, AppRuntimePorts
 from app.shutdown import ShutdownDeadline
+from core.game_state import RuntimeGameMode, RuntimeGameState
 
 
 class _Recorder:
@@ -29,6 +34,7 @@ class _Coordinator:
         self.player_stats_client = None
         self.player_stats_game_data_client = None
         self.refresh_coordinator = None
+        self.map_transition = MapTransition()
         self._calls = calls
         self.start_calls = 0
 
@@ -93,6 +99,57 @@ def _ports(
 
 
 class AppRuntimeTests(unittest.TestCase):
+    def test_transition_defers_optional_tasks_but_keeps_lifecycle_and_samples(self):
+        coordinator = _Coordinator([])
+        runtime = AppRuntime(coordinator, _ports([], [], roll_analytics_active=True))
+        runtime.run_lifecycle = SimpleNamespace(is_active_run=lambda: True, completed_run=False)
+        deferred = {"passive_items", "powerups", "expected_chest_inputs", "chest_counters",
+                    "charge_shrines", "chaos_tome"}
+
+        coordinator.vod_recorder.is_recording = True
+        self.assertTrue(deferred <= {task.task_id for task in runtime.refresh_coordinator.diagnostics() if task.active})
+        coordinator.map_transition.begin()
+        active = {task.task_id for task in runtime.refresh_coordinator.diagnostics() if task.active}
+        self.assertFalse(deferred & active)
+        self.assertTrue({"run_lifecycle_probe", "recording_lifecycle", "full_player_snapshot"} <= active)
+
+    def test_map_restart_invalidates_pending_sample(self):
+        coordinator = _Coordinator([])
+        runtime = AppRuntime(coordinator, _ports([], []))
+        runtime.run_lifecycle = SimpleNamespace(state_for_refresh=lambda _context=None: RuntimeGameState(
+            mode=RuntimeGameMode.IN_GAME, current_stage_ptr=42,
+        ))
+        work, queued = Future(), []
+        service = runtime.player_stats_refresh
+        service.use_background_sampler(SimpleNamespace(submit=lambda *_args: work), queued.append)
+        with patch.object(service, "_apply_sample") as apply:
+            result = service.refresh_now()
+            coordinator.map_transition.begin()
+            work.set_result((object(), {}))
+            queued.pop()()
+            self.assertFalse(result.result())
+            apply.assert_not_called()
+
+    def test_sample_from_previous_recording_does_not_reach_the_view(self):
+        runtime = AppRuntime(_Coordinator([]), _ports([], []))
+        recorder = runtime.vod_recorder
+        recorder.is_recording = True
+        recorder.path = Path("first.jsonl")
+        runtime.run_lifecycle = SimpleNamespace(state_for_refresh=lambda _context=None: RuntimeGameState(
+            mode=RuntimeGameMode.IN_GAME, current_stage_ptr=42,
+        ))
+        work, queued = Future(), []
+        service = runtime.player_stats_refresh
+        service.use_background_sampler(SimpleNamespace(submit=lambda *_args: work), queued.append)
+        with patch.object(service, "_apply_sample") as apply:
+            result = service.refresh_now()
+            recorder.path = Path("second.jsonl")
+            work.set_result((object(), {}))
+            self.assertFalse(result.done())
+            queued.pop()()
+            self.assertFalse(result.result())
+            apply.assert_not_called()
+
     def test_roll_collection_demands_context_without_live_tab_or_recording(self):
         runtime = AppRuntime(_Coordinator([]), _ports([], [], roll_analytics_active=True))
         with patch("app.runtime.in_game_overlay_requires_player_stats_refresh", return_value=False), patch(
@@ -193,6 +250,34 @@ class AppRuntimeTests(unittest.TestCase):
         report = runtime.shutdown(ShutdownDeadline.after(0.0))
 
         self.assertEqual(report.timed_out_resources, ("scanner",))
+        self.assertFalse(report.completed)
+
+    def test_shutdown_io_waits_for_recording_and_sampling_without_blocking(self):
+        runtime = AppRuntime(_Coordinator([]), _ports([], []))
+        sampling, recording = Future(), Future()
+        runtime.player_stats_refresh.stop_sampling = lambda: sampling
+        runtime.vod_capture.begin_stop_for_shutdown = lambda: recording
+        finished = []
+        runtime._finish_recording_shutdown = finished.append
+        deadline = ShutdownDeadline.after()
+        runtime.begin_shutdown_io(deadline)
+        self.assertFalse(runtime.poll_shutdown_io(deadline))
+        sampling.set_result(None)
+        self.assertFalse(runtime.poll_shutdown_io(deadline))
+        recording.set_result("kept")
+        self.assertTrue(runtime.poll_shutdown_io(deadline))
+        self.assertEqual(finished, [recording])
+        self.assertTrue(runtime.shutdown(deadline).completed)
+
+    def test_shutdown_io_reports_pending_workers_at_deadline(self):
+        runtime = AppRuntime(_Coordinator([]), _ports([], []))
+        runtime.player_stats_refresh.stop_sampling = Future
+        runtime.vod_capture.begin_stop_for_shutdown = Future
+        deadline = ShutdownDeadline.after(0)
+        runtime.begin_shutdown_io(deadline)
+        self.assertTrue(runtime.poll_shutdown_io(deadline))
+        report = runtime.shutdown(deadline)
+        self.assertEqual(report.timed_out_resources, ("player_sample", "vod_recorder"))
         self.assertFalse(report.completed)
 
 
