@@ -304,13 +304,40 @@ class RollAnalyticsWindow(QDialog):
                                    "No confirmed recorded counters.") if row else ""
                         l10n.display(item, 'setToolTip', tooltip)
                         item.setTextAlignment((Qt.AlignLeft if local_column == 0 else Qt.AlignRight) | Qt.AlignVCenter)
+            # Reserve the numeric envelope for both sources, and both halves
+            # of the table. Switching source/sort must not repeatedly resize
+            # the columns. If genuinely larger data arrives, grow just the
+            # affected columns instead of eliding a valid numeric value.
+            snapshots = [snapshot]
+            other = "chaos" if self._source == "dice" else "dice"
+            if recording:
+                other_result = picker.recorded.for_source(other) if picker.recorded is not None else None
+                if other_result is not None and other_result.analytics is not None:
+                    snapshots.append(other_result.analytics)
+            else:
+                snapshots.append(self._service.snapshot(other))
+            samples = {1: [], 2: [], 3: [], 4: []}
+            for source_snapshot in snapshots:
+                for stat in source_snapshot.rows:
+                    exp = expected_rolls(source_snapshot.source, source_snapshot.total, (stat.stat_id,))
+                    samples[1].append(f"{stat.count:,}")
+                    if stat.percent is not None:
+                        samples[2].append(f"{stat.percent:.1f}%")
+                    if exp is not None:
+                        samples[3].append(f"{exp:,.1f}")
+                        samples[4].append(_signed(stat.count - exp))
             for column, minimum in ((1, 58), (2, 58), (3, 72), (4, 55),
                                     (7, 58), (8, 58), (9, 72), (10, 55)):
                 header = table.horizontalHeader()
                 heading = header.fontMetrics().horizontalAdvance(table.horizontalHeaderItem(column).text()) + 16
                 content = max((QFontMetrics(table.item(index, column).font().resolve(table.font())).horizontalAdvance(
                     table.item(index, column).text()) for index in range(half)), default=0)
-                table.setColumnWidth(column, max(minimum, heading, content + 18))
+                envelope = max((QFontMetrics(table.font()).horizontalAdvance(value)
+                                for value in samples[column % 6]), default=0)
+                # Only enlarge a section if necessary; don't destroy the
+                # existing space on a smaller source or a shorter update.
+                table.setColumnWidth(column, max(minimum, heading, content + 18,
+                                                envelope + 18, table.columnWidth(column)))
         finally:
             table.setUpdatesEnabled(True)
 

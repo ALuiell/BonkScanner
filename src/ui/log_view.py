@@ -40,6 +40,7 @@ otherwise rebuild the whole document synchronously on the UI thread.
 from __future__ import annotations
 
 from ui import i18n as l10n
+from ui.adaptive_geometry import AdaptiveRow, AdaptiveToolbarViewport
 
 from collections import deque
 from dataclasses import dataclass, field
@@ -52,7 +53,6 @@ from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
-    QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
@@ -244,7 +244,9 @@ class LogView(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
-        layout.addLayout(self._build_filter_bar())
+        toolbar = AdaptiveToolbarViewport(self._build_filter_bar())
+        toolbar.setObjectName("LogFilterViewport")
+        layout.addWidget(toolbar)
 
         self._document = QTextEdit()
         self._document.setObjectName("logView")
@@ -261,14 +263,14 @@ class LogView(QWidget):
 
     # -- construction ---------------------------------------------------------
 
-    def _build_filter_bar(self) -> QHBoxLayout:
-        bar = QHBoxLayout()
+    def _build_filter_bar(self) -> AdaptiveRow:
+        bar = AdaptiveRow(spacing=8)
         bar.setContentsMargins(0, 0, 0, 0)
         bar.setSpacing(8)
 
         chips = QWidget()
         chips.setObjectName("logChips")
-        chips_layout = QHBoxLayout(chips)
+        chips_layout = AdaptiveRow(chips, spacing=3)
         chips_layout.setContentsMargins(3, 3, 3, 3)
         chips_layout.setSpacing(3)
         self._chips: dict[str, QPushButton] = {}
@@ -289,8 +291,9 @@ class LogView(QWidget):
         l10n.display(self._search_entry, 'setPlaceholderText', l10n.tr('Filter log…'))
         self._search_entry.setClearButtonEnabled(True)
         self._search_entry.textChanged.connect(self._on_search)
+        self._search_entry.setMinimumWidth(110)
         self._search_entry.setMaximumWidth(240)
-        bar.addWidget(self._search_entry)
+        bar.addWidget(self._search_entry, 1)
 
         bar.addStretch(1)
 

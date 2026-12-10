@@ -54,6 +54,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSplitter,
+    QSizePolicy,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -430,8 +431,23 @@ def _build_header(app, parent_layout):
     parent_layout.addWidget(header_wrap)
 
 
+# These are viewport floors, not content minima or fixed panel widths.
+# Child size hints may change after a lazy build, translation or data update.
+# A splitter pane must negotiate against the viewport, not against those hints.
+_EXPANDED_RAIL_MIN_WIDTH = 220
+_RIGHT_VIEWPORT_MIN_WIDTH = 180
+
+
+def _ignore_content_width(widget, *, minimum=0):
+    policy = widget.sizePolicy()
+    policy.setHorizontalPolicy(QSizePolicy.Ignored)
+    widget.setSizePolicy(policy)
+    widget.setMinimumWidth(minimum)
+
+
 def _build_left_tabs(app, splitter):
     left_panel = QWidget()
+    _ignore_content_width(left_panel, minimum=_EXPANDED_RAIL_MIN_WIDTH)
     left_layout = QVBoxLayout(left_panel)
     left_layout.setContentsMargins(0, 0, 0, 0)
     left_layout.setSpacing(0)
@@ -441,13 +457,15 @@ def _build_left_tabs(app, splitter):
     # Templates/Scores panel, and a 52px icon rail. Both live in `left_panel`;
     # `_LeftRail` swaps which one is visible and clamps the splitter width.
     expanded = QWidget()
+    _ignore_content_width(expanded)
     expanded_layout = QVBoxLayout(expanded)
     expanded_layout.setContentsMargins(0, 0, 0, 0)
 
     app.left_tabview = QTabWidget()
+    _ignore_content_width(app.left_tabview)
     app.left_tabview.setObjectName("mainTabs")
     app.left_tabview.tabBar().setExpanding(True)
-    app.left_tabview.tabBar().setUsesScrollButtons(False)
+    app.left_tabview.tabBar().setUsesScrollButtons(True)
 
     # The `«` collapse control rides in the tab bar's corner, next to the
     # Templates/Scores pills, exactly where the mockup places it.
@@ -1187,12 +1205,17 @@ class _LeftRail:
     def expand(self) -> None:
         if not self.collapsed:
             return
-        self._left_panel.setMinimumWidth(0)
+        self._left_panel.setMinimumWidth(_EXPANDED_RAIL_MIN_WIDTH)
         self._left_panel.setMaximumWidth(16777215)
         self._collapsed.hide()
         self._expanded.show()
         if self._expanded_sizes:
-            self._splitter.setSizes(self._expanded_sizes)
+            # The current window may have been resized while collapsed.
+            # Restore the chosen left width against today's available space,
+            # rather than scaling yesterday's pair of splitter sizes.
+            self._splitter.setSizes(
+                self._sizes_with_left_width(self._expanded_sizes[0])
+            )
         else:
             self._splitter.setSizes(
                 self._sizes_with_left_width(self._preferred_expanded_width)
@@ -1203,6 +1226,7 @@ class _LeftRail:
 
 def _build_right_panel(app, splitter):
     right_panel = QWidget()
+    _ignore_content_width(right_panel, minimum=_RIGHT_VIEWPORT_MIN_WIDTH)
     right_layout = QVBoxLayout(right_panel)
     right_layout.setContentsMargins(0, 0, 0, 0)
     splitter.addWidget(right_panel)
@@ -1211,9 +1235,10 @@ def _build_right_panel(app, splitter):
     splitter.setSizes([290, 970])
 
     app.tabview = QTabWidget()
+    _ignore_content_width(app.tabview)
     app.tabview.setObjectName("mainTabs")
     app.tabview.tabBar().setExpanding(True)
-    app.tabview.tabBar().setUsesScrollButtons(False)
+    app.tabview.tabBar().setUsesScrollButtons(True)
     right_layout.addWidget(app.tabview, 1)
 
     return right_layout

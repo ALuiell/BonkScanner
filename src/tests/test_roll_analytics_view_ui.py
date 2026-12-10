@@ -81,6 +81,24 @@ class RollAnalyticsViewUiTests(unittest.TestCase):
             self.window._sort_by.setCurrentIndex(0)
             self.assertEqual(table.item(0, 0).text(), ROLL_STATS[0][1])
 
+    def test_numeric_columns_stay_stable_when_switching_sources(self):
+        data = {
+            "dice": aggregate_roll_counts("dice", {ROLL_STATS[0][0]: 7}),
+            "chaos": aggregate_roll_counts("chaos", {ROLL_STATS[16][0]: 123456789}),
+        }
+        with patch.object(self.service, "snapshot", side_effect=data.__getitem__):
+            # The fixture replaces a snapshot without advancing the service
+            # revision; force the initial render as a real revision would.
+            self.window._last_key = None
+            self.window.refresh()
+            table = self.window._table
+            numeric = (1, 2, 3, 4, 7, 8, 9, 10)
+            before = tuple(table.columnWidth(i) for i in numeric)
+            self.window._source_buttons["chaos"].click()
+            self.assertEqual(tuple(table.columnWidth(i) for i in numeric), before)
+            self.window._source_buttons["dice"].click()
+            self.assertEqual(tuple(table.columnWidth(i) for i in numeric), before)
+
     def test_failed_preference_write_rolls_back_expected(self):
         with patch("ui.dialogs.roll_analytics.save_view_preferences", return_value=NS(success=False, reason="read only")), \
              patch("ui.dialogs.roll_analytics.show_app_notice") as notice:

@@ -50,6 +50,7 @@ namespace hides until it is removed.
 from __future__ import annotations
 
 from ui import i18n as l10n
+from ui.adaptive_geometry import ElidingValueLabel
 
 from typing import Callable, Sequence
 
@@ -1366,7 +1367,7 @@ class LiveStatsTab:
                 compact_stat_layout.addWidget(name_label)
                 compact_stat_layout.addStretch(1)
 
-                value_label = l10n.localized(QLabel, '--')
+                value_label = ElidingValueLabel('--')
                 value_label.setObjectName("LiveStatsCompactStatValue")
                 value_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 compact_stat_layout.addWidget(value_label)

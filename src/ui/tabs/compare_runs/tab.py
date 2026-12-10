@@ -35,6 +35,7 @@ generic names: once the tab left, that mixin had no callers of any of them.
 from __future__ import annotations
 
 from ui import i18n as l10n
+from ui.adaptive_geometry import AdaptiveRow, StableReadout
 
 from collections import OrderedDict
 from math import isfinite
@@ -2716,8 +2717,7 @@ class CompareRunsTab:
         # series pickers name the curves directly below them.
         timeline_layout.setSpacing(2)
 
-        timeline_series_row = QHBoxLayout()
-        timeline_series_row.setSpacing(6)
+        timeline_series_row = AdaptiveRow(spacing=6)
         for index in range(4):
             button = QPushButton()
             button.setObjectName("CompareRunsSeriesSlot")
@@ -2756,7 +2756,7 @@ class CompareRunsTab:
         # title, and every other titled card on this tab -- Item differences,
         # Stage comparison, both inventories -- already puts it there. That
         # leaves one control row above the track instead of two.
-        self._timeline_position_label = l10n.localized(QLabel, 'A -- · B --')
+        self._timeline_position_label = StableReadout('A -- · B --', 'A 99:59:59 · B 99:59:59')
         self._timeline_position_label.setObjectName("CompareRunsTimelinePosition")
         self._timeline_position_label.setProperty("timelinePosition", True)
         self._timeline_position_label.setTextFormat(Qt.RichText)

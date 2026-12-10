@@ -32,6 +32,7 @@ Note for whoever moves this again: ``ui.tabs.player_stats.recordings`` is in
 from __future__ import annotations
 
 from ui import i18n as l10n
+from ui.adaptive_geometry import AdaptiveRow, StableReadout, StableButton, retain_hidden_size, ElidingValueLabel
 
 from pathlib import Path
 from types import SimpleNamespace
@@ -296,6 +297,59 @@ class _RecordingLibraryButton(QPushButton):
             painter.drawControl(QStyle.CE_PushButton, option)
         finally:
             painter.end()
+
+
+class _RecordingBodySplitter(QSplitter):
+    """Expose the detail layout's width-dependent minimum to its viewport."""
+    def __init__(self, orientation):
+        super().__init__(orientation)
+        policy = self.sizePolicy()
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        detail = self.widget(self.count() - 1) if self.count() else None
+        if detail is None or detail.layout() is None:
+            return self.minimumSizeHint().height()
+        drawer = self.widget(0) if self.count() == 2 else None
+        drawer_width = 0
+        drawer_height = 0
+        if drawer is not None and not drawer.isHidden():
+            drawer_width = max(drawer.minimumWidth(), drawer.width()) + self.handleWidth()
+            drawer_height = drawer.minimumSizeHint().height()
+        layout = detail.layout()
+        detail_width = max(detail.minimumWidth(), width - drawer_width)
+        return max(self.minimumSizeHint().height(), drawer_height,
+                   layout.minimumHeightForWidth(detail_width))
+
+
+class _RecordingItemsLayout(QVBoxLayout):
+    """Reserve a list viewport at least as tall as its bounded banish footer.
+
+    The outer Recordings scroll area can accommodate this minimum without
+    resizing the main window or overlapping the controls.
+    """
+    def __init__(self, parent):
+        self._items_scroll = None
+        self._banishes = None
+        super().__init__(parent)
+
+    def set_sections(self, items_scroll, banishes):
+        self._items_scroll = items_scroll
+        self._banishes = banishes
+        self.invalidate()
+
+    def minimumSize(self):
+        size = super().minimumSize()
+        if self._items_scroll is not None and self._banishes is not None:
+            # The base layout already includes the list's minimum.
+            list_min = self._items_scroll.minimumSizeHint().height()
+            footer_min = self._banishes.minimumSizeHint().height()
+            size += QSize(0, max(0, footer_min - list_min))
+        return size
 
 
 class _RecordingTitleLabel(QLabel):
@@ -2198,9 +2252,7 @@ class RecordingsTab:
         text_column.setContentsMargins(0, 0, 0, 0)
         text_column.setSpacing(2)
 
-        title_row = QHBoxLayout()
-        title_row.setContentsMargins(0, 0, 0, 0)
-        title_row.setSpacing(6)
+        title_row = AdaptiveRow(spacing=6)
         # First in the row, not last. The drawer opens from the left edge of
         # the tab, and the control that opens it now sits at that edge --
         # `»  6` closed, `«  6` open, the same chevron vocabulary as the
@@ -2216,7 +2268,8 @@ class RecordingsTab:
         self._detail_loading_spinner = self._select_btn.spinner
         self._title_label = _RecordingTitleLabel("No recording selected")
         self._title_label.setObjectName("RecordingPlaqueTitle")
-        title_row.addWidget(self._title_label)
+        self._title_label.setMinimumWidth(80)
+        title_row.addWidget(self._title_label, 1)
         # Same secondary action as Edit in Templates: a real shared icon and
         # explicit label, rather than a font glyph whose shape varies by OS.
         self._rename_btn = l10n.localized(QPushButton, l10n.tr('Rename'))
@@ -2241,8 +2294,11 @@ class RecordingsTab:
         self._live_auto_sync_checkbox.toggled.connect(
             self._on_live_auto_sync_toggled
         )
+        retain_hidden_size(self._live_auto_sync_checkbox)
         title_row.addWidget(self._live_auto_sync_checkbox)
-        self._live_sync_button = l10n.localized(QPushButton, l10n.tr('Go Live'))
+        self._live_sync_button = StableButton(str(l10n.tr('Go Live')), (l10n.tr('Go Live'), l10n.tr('Sync {p0}', p0=99999)))
+        l10n.display(self._live_sync_button, 'setText', l10n.tr('Go Live'))
+        retain_hidden_size(self._live_sync_button)
         self._live_sync_button.setObjectName("RecordingGoLive")
         self._live_sync_button.setVisible(False)
         self._live_sync_button.clicked.connect(self._on_live_sync_clicked)
@@ -2256,7 +2312,6 @@ class RecordingsTab:
         self._name_entry.returnPressed.connect(self.rename_selected_vod)
         self._name_entry.cancelled.connect(self.cancel_rename)
         title_row.addWidget(self._name_entry, 1)
-        title_row.addStretch(1)
         text_column.addLayout(title_row)
 
         self._status_label = l10n.localized(QLabel, l10n.tr('Select a recording'))
@@ -2305,9 +2360,9 @@ class RecordingsTab:
             if widget is not None and hasattr(widget, "setVisible"):
                 widget.setVisible(visible)
 
-    def _build_scrubber_header(self) -> QHBoxLayout:
+    def _build_scrubber_header(self) -> AdaptiveRow:
         """The four series slots, and the position readout they sit beside."""
-        row = QHBoxLayout()
+        row = AdaptiveRow(spacing=6)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(6)
         self._slot_buttons = []
@@ -2335,7 +2390,7 @@ class RecordingsTab:
         row.addWidget(self._powerups_checkbox)
         row.addStretch(1)
         # Keep the selected times visible; interaction help has its own trigger.
-        self._compare_hint_label = l10n.localized(QLabel, '')
+        self._compare_hint_label = StableReadout('', 'A 99:59:59 → B 99:59:59', padding=4)
         self._compare_hint_label.setObjectName("RecordingScrubberCompareHint")
         self._compare_hint_label.setTextFormat(Qt.RichText)
         row.addWidget(self._compare_hint_label)
@@ -2345,7 +2400,11 @@ class RecordingsTab:
         row.addWidget(self._timeline_size_toggle, 0, Qt.AlignVCenter)
         self._timeline_help_button = build_recording_timeline_help_button()
         row.addWidget(self._timeline_help_button)
-        self._position_label = l10n.localized(QLabel, '--')
+        self._position_label = StableReadout(
+            '--',
+            ('99999 / 99999  ·  99:59:59',
+             l10n.tr('{p0} / {p1} · LIVE {p2}', p0=99999, p1=99999, p2='99:59:59')),
+        )
         self._position_label.setObjectName("RecordingScrubberPosition")
         self._position_label.setProperty("timelinePosition", True)
         row.addWidget(self._position_label)
@@ -2556,7 +2615,7 @@ class RecordingsTab:
         # merely hides. `setChildrenCollapsible(False)` keeps a drag from
         # squeezing either side to nothing -- closing is the toggle's job, and
         # a 3px-wide library nobody meant to make is not a state worth saving.
-        self._body_splitter = QSplitter(Qt.Horizontal)
+        self._body_splitter = _RecordingBodySplitter(Qt.Horizontal)
         self._body_splitter.setObjectName("RecordingsBodySplitter")
         self._body_splitter.setChildrenCollapsible(False)
         self._body_splitter.setHandleWidth(10)
@@ -2574,8 +2633,18 @@ class RecordingsTab:
         # subtree here would make Qt polish every descendant in one 50-70 ms
         # burst; populating an already attached shell lets the yields below
         # spread that work across event-loop turns.
-        vods_layout.addWidget(self._body_splitter, 1)
+        # The drawer and timeline have a real minimum usable viewport. At
+        # extreme window widths offer local scrolling rather than squeezing
+        # the library or its controls to a handful of pixels.
+        body_viewport = QScrollArea()
+        body_viewport.setObjectName("RecordingsBodyViewport")
+        body_viewport.setFrameShape(QFrame.NoFrame)
+        body_viewport.setWidgetResizable(True)
+        body_viewport.setWidget(self._body_splitter)
+        vods_layout.addWidget(body_viewport, 1)
         vods_detail = QWidget()
+        vods_detail.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
+        vods_detail.setMinimumWidth(360)
         vods_detail_layout = QVBoxLayout(vods_detail)
         # `vods_layout` already supplies the tab's outer inset. Keeping Qt's
         # default 9 px margin here added a second empty strip above the
@@ -2648,7 +2717,7 @@ class RecordingsTab:
         vod_items_group.setObjectName("LiveStatsItems")
         vod_items_group.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
         vod_items_group.setMinimumWidth(220)
-        vod_items_layout = QVBoxLayout(vod_items_group)
+        vod_items_layout = _RecordingItemsLayout(vod_items_group)
         vod_items_layout.setContentsMargins(11, 11, 11, 11)
         vod_items_layout.setSpacing(8)
 
@@ -2751,6 +2820,7 @@ class RecordingsTab:
             chips_scroll=vod_banishes_chips_scroll,
         )
         vod_items_layout.addWidget(vod_banishes_section)
+        vod_items_layout.set_sections(vods_items_scroll, vod_banishes_section)
         yield None
 
         vod_summary_grid = QGridLayout()
@@ -2887,7 +2957,7 @@ class RecordingsTab:
                 compact_stat_layout.addWidget(name_label)
                 compact_stat_layout.addStretch(1)
 
-                value_label = l10n.localized(QLabel, '--')
+                value_label = ElidingValueLabel('--')
                 value_label.setObjectName("LiveStatsCompactStatValue")
                 value_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 compact_stat_layout.addWidget(value_label)
@@ -3092,6 +3162,7 @@ class RecordingsTab:
 
         self._chooser_group = l10n.localized(QGroupBox, l10n.tr('Recordings'))
         self._chooser_group.setVisible(False)
+        self._chooser_group.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
         self._chooser_group.setMinimumWidth(RECORDINGS_LIST_MIN_WIDTH)
         self._chooser_group.setMaximumWidth(RECORDINGS_LIST_MAX_WIDTH + 40)
         chooser_layout = QVBoxLayout(self._chooser_group)
