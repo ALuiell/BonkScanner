@@ -42,8 +42,7 @@ def _place(dialog, owner) -> None:
     dialog.move(QPoint(x, y))
 
 
-def _select_tab(app, name: str) -> None:
-    tabs = app.tabview
+def _select_tab(tabs, name: str) -> None:
     for index in range(tabs.count()):
         if l10n.tab_identity(tabs, index) == name:
             tabs.setCurrentIndex(index)
@@ -68,11 +67,18 @@ def _route(app, dialog, owner, route: str) -> None:
         if category == "obs" and not app._overlay.start_overlay_server():
             show_app_notice(dialog, title=message("guide.title"), message=message("demo.obs_error"))
             return
+        if category == "templates" and isinstance(owner, SettingsDialog):
+            if owner._general_settings_dirty and not owner.save(close_dialog=False):
+                return
         dialog.accept()
         if category == "tab":
-            _select_tab(app, destination)
+            _select_tab(app.tabview, destination)
+        elif category == "templates":
+            if owner is not app.window:
+                owner.accept()
+            _select_tab(app.left_tabview, "Templates")
         elif category == "obs":
-            _select_tab(app, "OBS")
+            _select_tab(app.tabview, "OBS")
             app._overlay._open_overlay_layout_editor()
         elif category == "settings":
             _open_settings(app, owner, destination)

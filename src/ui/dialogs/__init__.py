@@ -1274,8 +1274,7 @@ class SettingsDialog(QDialog):
         )
         l10n.tab(self.settings_tabs, self.supporter_access_page, l10n.tr('Support'))
         from ui.guides.shortcuts import guide_button
-        from ui.guides.guide_locale import message
-        support_guide = guide_button(lambda: message("guide.support_hint"), lambda: message("guide.open_premium"), premium=True)
+        support_guide = guide_button("premium")
         support_guide.clicked.connect(lambda: self.master.open_quick_guide("premium", owner=self))
         self.supporter_access_page.access_guide_section.layout().addWidget(support_guide)
         self.settings_tabs.tabBar().hide()
@@ -1454,7 +1453,7 @@ class SettingsDialog(QDialog):
         self.advanced_reset_timing.body_layout.addWidget(self.reset_minimum_label)
         self.reset_timing_hint = dialog_info_card(l10n.tr("Reset key hold includes the game's reset time plus extra hold time.<br><b>Recommended:</b> 0.01 s in the game + 0.05 s extra = 0.06 s key hold."))
         self.reset_timing_hint.setParent(restart_content)
-        restart_guide = guide_button(lambda: message("guide.restart_hint"), lambda: message("guide.restart_hint"))
+        restart_guide = guide_button("restart")
         restart_guide.clicked.connect(lambda: self.master.open_quick_guide("restart", owner=self))
         self.reset_timing_hint.layout().addWidget(restart_guide, 0, Qt.AlignLeft)
         self.reset_timing_limits_label.setParent(self)

@@ -492,8 +492,7 @@ def _build_igo_widgets_card(parent_mixin: Any, column) -> None:
     parent_mixin.igo_map_markers_settings_btn = marker_settings_btn
     marker_options_row.addWidget(marker_settings_btn)
     from ui.guides.shortcuts import guide_button
-    from ui.guides.guide_locale import message
-    marker_guide = guide_button("Premium", lambda: message("guide.open_premium"), premium=True)
+    marker_guide = guide_button("minimap")
     marker_guide.clicked.connect(lambda: parent_mixin._open_quick_guide("minimap"))
     parent_mixin.igo_map_markers_premium_icon = QLabel(marker_options)
     parent_mixin.igo_map_markers_premium_icon.setPixmap(
