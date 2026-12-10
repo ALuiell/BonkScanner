@@ -54,7 +54,7 @@ def main():
     before = manifest.capture_inputs()
     manifest.write_json(manifest.INPUTS, before)
     env = os.environ.copy()
-    system_root = Path(env["SystemRoot"])
+    system_root = Path(env["SYSTEMROOT"])
     env["PATH"] = os.pathsep.join(map(str, (
         Path(sys.executable).parent, system_root / "System32",
         system_root, system_root / "System32" / "Wbem",
