@@ -158,6 +158,7 @@ class RecordingRecoveryStore:
         self._journal = None
         self._recovery_lock = threading.Lock()
         self._duplicate_proofs = {}
+        self._recovery_duplicate_proofs = {}
 
     def begin(self, token, metadata, encode):
         if session_id(token) is None:
@@ -303,6 +304,105 @@ class RecordingRecoveryStore:
                     break
         self._duplicate_proofs = next_cache
         return duplicates
+
+    def confirmed_recovery_duplicates(self, recovered, *, lane="backup"):
+        """Select maximal, verified histories without deleting any copies.
+
+        Each independently owned scan lane has its own bounded positive-proof
+        cache. Only the backup lane reads backup files when the primary is
+        unavailable. Identity and ordered snapshot/effect prefixes must agree;
+        divergent histories with the same session identifier remain visible.
+        """
+        from infra.vod_storage import load_vod, _loads_record
+
+        previous_extents, previous_pairs = self._recovery_duplicate_proofs.get(lane, ({}, {}))
+        extents, pairs = {}, {}
+        groups = {}
+        for entry in recovered:
+            token = session_id(entry.recovery_id)
+            if token is not None and entry.recovered_partial:
+                groups.setdefault(token, {})[entry.path] = entry
+
+        duplicates = {}
+        for token, group in groups.items():
+            if len(group) < 2:
+                continue
+            valid = []
+            for path in group:
+                try:
+                    signature = self._file_signature(path)
+                except OSError:
+                    continue
+                key = (path, token, signature)
+                counts = previous_extents.get(key)
+                if counts is None:
+                    counts = self._recovery_extent(path, token, load_vod, _loads_record, signature)
+                if counts is not None:
+                    extents[key] = counts
+                    valid.append((path, signature, counts))
+
+            # A strict deterministic order prevents cycles even for identical
+            # histories. A greater total is only a candidate, never proof.
+            valid.sort(key=lambda value: (-sum(value[2]), -value[2][0],
+                                          -value[2][1], os.path.normcase(str(value[0])),
+                                          str(value[0])))
+            representatives = []
+            for path, signature, counts in valid:
+                for target, target_signature, target_counts in representatives:
+                    if any(a > b for a, b in zip(counts, target_counts)):
+                        continue
+                    key = (path, target, token, signature, target_signature)
+                    try:
+                        covered = previous_pairs.get(key) or self._covered_by_memory(
+                            path, target, token, load_vod, _loads_record)
+                        covered = covered and signature == self._file_signature(path) and (
+                            target_signature == self._file_signature(target))
+                    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+                        covered = False
+                    if covered:
+                        pairs[key] = True
+                        duplicates[path] = target
+                        break
+                else:
+                    representatives.append((path, signature, counts))
+
+        self._recovery_duplicate_proofs[lane] = (extents, pairs)
+        return duplicates
+
+    @classmethod
+    def _recovery_extent(cls, path, token, load, decode, signature):
+        """Validate both streams, rejecting trailing/torn/unknown records."""
+        try:
+            counts = {"snapshot": 0, "powerup_sample": 0}
+            first = True
+            with path.open("rb") as stream:
+                for line in stream:
+                    if not line.endswith(b"\n"):
+                        return None
+                    row = decode(line)
+                    if not isinstance(row, dict):
+                        return None
+                    if first:
+                        if row.get("type") != "metadata" or row.get("recovery_id") != token:
+                            return None
+                        first = False
+                    else:
+                        kind = row.get("type")
+                        if kind not in counts:
+                            return None
+                        counts[kind] += 1
+            if first:
+                return None
+            vod = load(path)
+            history = vod.powerup_history
+            if (vod.metadata.recovery_id != token or history is None or history.finalized
+                    or len(vod.snapshots) != counts["snapshot"]
+                    or len(history.observations) != counts["powerup_sample"]
+                    or cls._file_signature(path) != signature):
+                return None
+            return counts["snapshot"], counts["powerup_sample"]
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+            return None
 
     @staticmethod
     def _file_signature(path):

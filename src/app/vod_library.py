@@ -264,6 +264,7 @@ class VodLibrary:
         self._recovered_index = ()
         self._combined_cache = None
         self._confirmed_duplicates = {}
+        self._backup_duplicates = {}
         self._reconcile_requested = False
         self._delivery_lock = threading.Lock()
         self._completed = {}
@@ -317,15 +318,37 @@ class VodLibrary:
             return self._index
         cached = self._combined_cache
         if (cached is not None and cached[0] is self._index
-                and cached[1] is self._recovered_index and cached[2] is self._confirmed_duplicates):
-            return cached[3]
+                and cached[1] is self._recovered_index
+                and cached[2] is self._confirmed_duplicates
+                and cached[3] is self._backup_duplicates):
+            return cached[4]
         entries = {self._path_key(entry.path): entry for entry in self._index}
         entries.update((self._path_key(entry.path), entry) for entry in self._recovered_index)
-        for copy, primary in self._confirmed_duplicates.items():
-            if self._path_key(primary) in entries:
-                entries.pop(self._path_key(copy), None)
-        combined = tuple(sorted(entries.values(), key=lambda entry: entry.created_at, reverse=True))
-        self._combined_cache = (self._index, self._recovered_index, self._confirmed_duplicates, combined)
+        # Independent proofs can form chains (a partial backup is covered by
+        # another backup that is itself covered by a finalized original).
+        # Hide only when the chain reaches a visible, enumerated file; retain
+        # every member of an inconsistent/cyclic proof rather than losing it.
+        edges = {}
+        for proofs in (self._backup_duplicates, self._confirmed_duplicates):
+            for copy, target in proofs.items():
+                source_key, target_key = self._path_key(copy), self._path_key(target)
+                if source_key != target_key and source_key in entries and target_key in entries:
+                    edges[source_key] = target_key
+        hidden = set()
+        for source in edges:
+            visited = set()
+            node = source
+            while node in edges:
+                if node in visited:
+                    break
+                visited.add(node)
+                node = edges[node]
+            else:
+                hidden.add(source)
+        combined = tuple(sorted((entry for key, entry in entries.items() if key not in hidden),
+                                key=lambda entry: entry.created_at, reverse=True))
+        self._combined_cache = (self._index, self._recovered_index, self._confirmed_duplicates,
+                                self._backup_duplicates, combined)
         return combined
 
     @staticmethod
@@ -510,7 +533,8 @@ class VodLibrary:
         if (self._confirmed_duplicates and self._index_refresh_started is not None
                 and time.monotonic() - self._index_refresh_started >= 5.0):
             # A stalled primary refresh is not evidence that a formerly
-            # verified original is still accessible. Reveal all backups.
+            # verified original is still accessible. Retain independent
+            # backup-to-backup coverage proofs, not primary-dependent ones.
             self._confirmed_duplicates = {}
             self._notify_index_changed()
         if not self._recover_failed_on_refresh:
@@ -554,7 +578,13 @@ class VodLibrary:
                     except Exception as exc:
                         self._recovery_poll_needed = True
                         log_runtime_event("recording.recovery_scan_failed", error=type(exc).__name__)
-                    recovered = tuple(vod_storage.list_vods(self._recovery_store.root))
+                    rows = tuple(vod_storage.list_vods(self._recovery_store.root))
+                    duplicates = self._recovery_store.confirmed_recovery_duplicates(rows, lane="backup")
+                    recovered = (rows, duplicates)
+                    # Refresh hidden copies periodically even if no journal
+                    # is pending, so removal/change of their representative
+                    # can reveal the remaining history.
+                    self._recovery_poll_needed |= bool(duplicates)
             except Exception as exc:
                 self._recovery_poll_needed = True
                 log_runtime_event("recording.recovery_lane_failed", error=type(exc).__name__)
@@ -577,16 +607,18 @@ class VodLibrary:
     def ensure_refresh(self) -> None:
         """Start a primary metadata refresh, never owning the recovery lane."""
         self.poll_completed()
-        if self._disposed or self._refreshing:
+        if self._disposed:
+            return
+        # Do not drop an explicit backup refresh request just because the
+        # primary index lane is occupied.
+        if self._recover_failed_on_refresh and self._recovery_store is not None:
+            self._recovery_poll_needed = True
+        if self._refreshing:
             return
         self._refreshing = True
         self._index_refresh_started = time.monotonic()
         self._refresh_generation += 1
         generation = self._refresh_generation
-        # Recovery is also needed when the user opens the library, including
-        # after a successful primary index scan removed a failed live revision.
-        if self._recover_failed_on_refresh and self._recovery_store is not None:
-            self._recovery_poll_needed = True
         self.ensure_failed_recovery()
 
         def work():
@@ -598,7 +630,8 @@ class VodLibrary:
                 if self._recovery_store is not None:
                     # Never read primary files on the independent recovery lane.
                     copies = (*backup, *(v for v in vods if getattr(v, "recovered_partial", False)))
-                    duplicates = self._recovery_store.confirmed_duplicates(vods, copies)
+                    duplicates = self._recovery_store.confirmed_recovery_duplicates(copies, lane="index")
+                    duplicates.update(self._recovery_store.confirmed_duplicates(vods, copies))
                 payload = (vods, backup, duplicates)
             except Exception as exc:
                 payload, error = None, exc
@@ -677,11 +710,20 @@ class VodLibrary:
                     self._confirmed_duplicates = {}
                     self._reconcile_requested = True
             elif result is not None:
-                updated = tuple(result)
-                if updated != self._recovered_index:
-                    self._recovered_index = updated
-                    self._confirmed_duplicates = {}
+                updated, duplicates = result
+                changed = (updated != self._recovered_index or duplicates != self._backup_duplicates
+                           or bool(self._confirmed_duplicates))
+                # Every successful backup enumeration owns a new snapshot
+                # identity, even when metadata values have not changed.
+                self._recovered_index = updated
+                self._backup_duplicates = duplicates
+                self._confirmed_duplicates = {}
+                if changed:
                     self._reconcile_requested = True
+            elif lane == "recovery":
+                # An unreadable recovery volume cannot supply fresh proof.
+                self._backup_duplicates = {}
+                self._confirmed_duplicates = {}
             state = self._active_state
             if (state is not None and state.status == FINALIZE_FAILED
                     and self._active_feed is not None

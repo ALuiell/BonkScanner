@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from concurrent.futures import FIRST_COMPLETED, Future, wait
 import threading
+import time
 from dataclasses import dataclass
 import inspect
 from typing import Any, Callable
@@ -278,11 +279,22 @@ class AppRuntime:
         store = getattr(self.vod_recorder, "recovery_store", None)
         if store is None and self.vod_library is not None:
             store = getattr(self.vod_library, "_recovery_store", None)
-        # The emergency copy is unique to this shutdown attempt. A success
-        # decision can remove only this copy, never an earlier recovery.
-        result = Future()
+        # Each retry owns a unique checkpoint file, but every attempt
+        # exports this same frozen revision. Never overlap attempts.
         decision = threading.Event()
-        disposition = {"primary_confirmed": False}
+        disposition = {"primary_confirmed": False, "attempt": 0,
+                       "next_retry_ms": 0, "store": store}
+        self._launch_shutdown_checkpoint(state, decision, disposition, deadline)
+
+    def _launch_shutdown_checkpoint(self, state, decision, disposition, deadline):
+        result = Future()
+        store = disposition["store"]
+        disposition["attempt"] += 1
+        # Bounded backoff (0.5, 1, then 2 seconds). The shutdown clock,
+        # not a new per-attempt deadline, determines all future admission.
+        delay_ms = min(2000, 500 * (2 ** min(disposition["attempt"] - 1, 2)))
+        disposition["next_retry_ms"] = deadline.elapsed_ms() + delay_ms
+
         def work():
             from infra.vod_storage import save_recovery_copy, delete_vod
             try:
@@ -293,12 +305,13 @@ class AppRuntime:
                 return
             result.set_result(path)
             # A process exit before this decision leaves a recoverable copy.
-            if decision.wait(16.0) and disposition["primary_confirmed"]:
+            if decision.wait(deadline.remaining_seconds() + .25) and disposition["primary_confirmed"]:
                 try:
                     delete_vod(path)
                 except Exception as exc:
                     log_runtime_event("recording.shutdown_checkpoint_cleanup_failed",
                                       error=type(exc).__name__)
+
         thread = threading.Thread(target=work, name="vod-shutdown-checkpoint", daemon=True)
         self._shutdown_checkpoint = (state, result, decision, disposition, thread)
         try:
@@ -306,15 +319,31 @@ class AppRuntime:
         except Exception as exc:
             result.set_exception(exc)
 
+    def _retry_shutdown_checkpoint(self, deadline):
+        item = self._shutdown_checkpoint
+        if item is None or deadline.expired():
+            return
+        state, result, decision, disposition, thread = item
+        if (disposition["primary_confirmed"] or not result.done()
+                or thread.is_alive() or deadline.elapsed_ms() < disposition["next_retry_ms"]):
+            return
+        try:
+            result.result()
+        except Exception:
+            # Only a terminal failed attempt is retryable. A still-running
+            # disk operation retains ownership even if the GUI would prefer
+            # to retry it. Never overwrite a previously published file.
+            self._launch_shutdown_checkpoint(state, decision, disposition, deadline)
+
     def _settle_shutdown_checkpoint(self, *, primary_confirmed=False, deadline=None):
         item = self._shutdown_checkpoint
         if item is None:
-            return
+            return True
         state, result, decision, disposition, thread = item
         if primary_confirmed:
             disposition["primary_confirmed"] = True
             decision.set()
-            return
+            return True
         # On timeout/failure preserve the exact frozen revision, even if
         # the primary worker never returns or returns after its deadline.
         decision.set()
@@ -322,7 +351,13 @@ class AppRuntime:
             try:
                 result.result()
             except Exception as exc:
-                log_runtime_event("recording.shutdown_checkpoint_failed", error=type(exc).__name__)
+                # A failed attempt is not a final decision while the shared
+                # budget still permits another attempt. The GUI poll retries.
+                if deadline is not None and not deadline.expired():
+                    return False
+                if not disposition.get("failure_reported"):
+                    disposition["failure_reported"] = True
+                    log_runtime_event("recording.shutdown_checkpoint_failed", error=type(exc).__name__)
             else:
                 self.active_recording_feed.acknowledge_checkpoint(state)
             return True
@@ -356,6 +391,7 @@ class AppRuntime:
             elif job is not None:
                 self._step(name, job.result)
             del jobs[name]
+        self._retry_shutdown_checkpoint(deadline)
         checkpoint = self._shutdown_checkpoint
         if checkpoint is not None:
             _, _, decision, disposition, _ = checkpoint
@@ -414,8 +450,13 @@ class AppRuntime:
                     result = self._shutdown_checkpoint[1]
                     if not result.done():
                         pending.append(result)
-                # Recheck the shared deadline even when a worker never resolves.
-                wait(pending, timeout=min(.05, deadline.remaining_seconds()), return_when=FIRST_COMPLETED)
+                # A retry can be waiting for its backoff even though no
+                # Future is pending. Avoid a busy loop in direct shutdown.
+                interval = min(.05, deadline.remaining_seconds())
+                if pending:
+                    wait(pending, timeout=interval, return_when=FIRST_COMPLETED)
+                else:
+                    time.sleep(interval)
         timed_out: list[str] = []
         self._step("hotkeys", self.ports.stop_hotkeys)
         if self._shutdown_jobs is None:
