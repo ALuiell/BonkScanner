@@ -135,6 +135,7 @@ class _ProcessFileLock:
 _context_lock = threading.RLock()
 _context: StorageContext | None = None
 _active_lock: _ProcessFileLock | None = None
+_profile_recovery_root: tuple[str, str, str] | None = None
 
 
 def _utc_now() -> str:
@@ -1066,6 +1067,20 @@ def initialize_storage(*, acquire_active_lock: bool = True) -> StorageContext:
         return context
 
 
+def install_read_only_worker_context(context: StorageContext) -> None:
+    """Give an isolated child the parent's selected profile without opening it.
+
+    The child never migrates, acquires the profile lock, or initializes its
+    configuration repository. All persistent settings remain parent-owned.
+    """
+    global _context
+    with _context_lock:
+        if _active_lock is not None or _context is not None:
+            raise StorageError("Cannot install worker context in an initialized process.")
+        _context = replace(context, read_only=True,
+                           read_only_reason="Isolated read-only worker.")
+
+
 def storage_context() -> StorageContext:
     with _context_lock:
         if _context is not None:
@@ -1095,10 +1110,68 @@ def mark_profile_read_only(reason: str) -> None:
             _context = replace(_context, read_only=True, read_only_reason=reason)
 
 
+def _lexical_path(path: str | Path) -> str:
+    return os.path.normcase(os.path.normpath(os.path.abspath(path)))
+
+
+def _within(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def register_profile_recovery_directory(primary: Path, root: Path) -> None:
+    """Bind a separate recording directory to the current profile's lock."""
+    global _profile_recovery_root
+    context = storage_context()
+    profile = _lexical_path(context.data_dir)
+    primary_key, root_key = _lexical_path(primary), _lexical_path(root)
+    if not _within(primary_key, profile):
+        raise StorageError("Recovery primary is not in the selected profile.")
+    if _within(root_key, primary_key) or _within(primary_key, root_key):
+        raise StorageError("Recovery directory overlaps the primary recordings.")
+    with _context_lock:
+        _profile_recovery_root = (profile, primary_key, root_key)
+
+
+def _registered_recovery(path: str | Path, primary=None) -> bool:
+    entry = _profile_recovery_root
+    context = _context
+    return bool(entry is not None and context is not None
+                and entry[0] == _lexical_path(context.data_dir)
+                and _within(_lexical_path(path), entry[2])
+                and (primary is None or _lexical_path(primary) == entry[1]))
+
+
+def require_recording_recovery_write(primary: Path, destination: Path) -> None:
+    # The selected profile's already-held lock is sufficient for its bound
+    # recovery directory; do not probe the failed primary volume again.
+    if not _registered_recovery(destination, primary):
+        require_profile_write(primary)
+    require_profile_write(destination)
+
+
 def profile_write_error(path: str | Path) -> str:
     """Protect managed data even when a caller bypasses the GUI bootstrap."""
     context = _context
     target = Path(path).absolute()
+    if _registered_recovery(target):
+        if context.read_only:
+            return context.read_only_reason or "This profile is open read-only."
+        if _active_lock is None or _lexical_path(_active_lock.path.parent) != _lexical_path(context.data_dir):
+            return "Load the profile through BonkScanner before saving recovery data."
+        # Validate only the backup destination, never probe the failed primary
+        # volume. A configured location must not cross a reparse point or
+        # allow a writer to modify another managed profile.
+        try:
+            _storage_path(target)
+            profile = _lexical_path(context.data_dir)
+            for parent in (target, *target.parents):
+                if _lexical_path(parent) == profile:
+                    continue
+                if (parent / DATA_LOCK_NAME).is_file():
+                    return "Recovery destination belongs to another BonkScanner profile."
+        except (OSError, StorageError) as exc:
+            return f"Recovery destination is unavailable: {exc}"
+        return ""
     roots = (target, target.resolve())
     managed = context is not None and any(
         _normalized_path(candidate) == _normalized_path(context.data_dir)

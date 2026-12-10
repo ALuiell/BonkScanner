@@ -14,6 +14,7 @@ from typing import Any, Sequence
 from uuid import uuid4
 
 from infra import paths
+from infra.recording_recovery import session_id
 
 from core.character_passives import (
     CharacterPassiveEffectKind,
@@ -197,6 +198,7 @@ class VodMetadata:
     run_seed: int | None = None
     character_id: int | None = None
     character_name: str | None = None
+    recovery_id: str | None = None
 
     @property
     def created_label(self) -> str:
@@ -235,6 +237,7 @@ def _metadata_to_index_record(metadata: VodMetadata, *, mtime_ns: int, size: int
             "run_seed": metadata.run_seed,
             "character_id": metadata.character_id,
             "character_name": metadata.character_name,
+            "recovery_id": metadata.recovery_id,
         },
     }
 
@@ -254,6 +257,7 @@ def _metadata_from_index_record(record: dict[str, Any]) -> tuple[Path, int, int,
         character_name=(
             str(raw.get("character_name")) if raw.get("character_name") else None
         ),
+        recovery_id=session_id(raw.get("recovery_id")),
     )
     return path, int(record.get("mtime_ns") or 0), int(record.get("size") or 0), metadata
 
@@ -353,6 +357,8 @@ class VodRecorder:
         clock=time.monotonic,
         settings: RecordingSettings | None = None,
         write_in_background: bool = False,
+        recovery_store=None,
+        recovery_warning: str | None = None,
     ) -> None:
         self.vods_dir = vods_dir or RECORDINGS_DIR
         self.interval_seconds = interval_seconds
@@ -381,6 +387,22 @@ class VodRecorder:
         self._start_job = None
         self._write_error = None
         self._write_slots = threading.BoundedSemaphore(128)
+        self.recovery_store = recovery_store
+        self._journal = None
+        self._recovery_id = None
+        self._recovery_setup_warning = recovery_warning
+        self._recovery_warning = recovery_warning
+
+    @property
+    def recovery_warning(self):
+        if self._journal is not None and self._journal.error is not None:
+            return self._journal.error
+        return self._recovery_warning
+
+    @property
+    def recovery_progress(self):
+        journal = self._journal
+        return None if journal is None else (journal.durable, journal.accepted)
 
     @property
     def interval_seconds(self) -> int:
@@ -440,6 +462,9 @@ class VodRecorder:
 
     def _start_file(self, *, name, seed, character_id, character_name, activate) -> Path:
         self._write_error = None
+        self._journal = None
+        self._recovery_id = uuid4().hex if self.recovery_store is not None else None
+        self._recovery_warning = self._recovery_setup_warning
         from infra.data_storage import require_profile_write
         require_profile_write(self.vods_dir)
         self.vods_dir.mkdir(parents=True, exist_ok=True)
@@ -462,21 +487,29 @@ class VodRecorder:
         self.is_recording = False
         self.powerup_history = PowerupHistory(SnapshotHistory())
         self._last_valid_powerup = None
+        metadata = {
+            "type": "metadata",
+            "version": VOD_FORMAT_VERSION,
+            "name": self.name,
+            "created_at": created_at.isoformat(),
+            "snapshot_interval_seconds": self.interval_seconds,
+            "run_seed": seed,
+            "character_id": character_id,
+            "character_name": character_name,
+        }
+        if self._recovery_id is not None:
+            metadata["recovery_id"] = self._recovery_id
+        created_file = False
         try:
-            self._file = self.path.open("w", encoding="utf-8")
-            self._write_record(
-                {
-                    "type": "metadata",
-                    "version": VOD_FORMAT_VERSION,
-                    "name": self.name,
-                    "created_at": created_at.isoformat(),
-                    "snapshot_interval_seconds": self.interval_seconds,
-                    "run_seed": seed,
-                    "character_id": character_id,
-                    "character_name": character_name,
-                },
-                flush=True,
-            )
+            self._file = self.path.open("x", encoding="utf-8", newline="\n")
+            created_file = True
+            self._write_record(metadata, flush=True)
+            if self.recovery_store is not None:
+                try:
+                    self._journal = self.recovery_store.begin(
+                        self._recovery_id, metadata, _dumps_record)
+                except Exception as exc:
+                    self._recovery_warning = f"Recovery journal unavailable: {exc}"
         except Exception:
             opened_file, self._file = self._file, None
             if opened_file is not None:
@@ -485,7 +518,7 @@ class VodRecorder:
                 except Exception:
                     pass
             failed_path, self.path = self.path, None
-            if failed_path is not None:
+            if failed_path is not None and created_file:
                 try:
                     failed_path.unlink(missing_ok=True)
                 except OSError:
@@ -544,8 +577,20 @@ class VodRecorder:
         return self._stop_job
 
     def _finish_stop(self) -> str:
+        durable = False
+        try:
+            status = self._finish_primary()
+            durable = True
+            self.powerup_history = replace(self.powerup_history, finalized=True)
+            return status
+        finally:
+            if self._journal is not None:
+                self._journal.finish(durable)
+                # Never make normal finalization depend on the recovery disk.
+                self._journal.wait(.25)
+
+    def _finish_primary(self) -> str:
         self.is_recording = False
-        self.powerup_history = replace(self.powerup_history, finalized=True)
         status = "kept"
         if self._file is not None:
             stop_error = None
@@ -574,6 +619,8 @@ class VodRecorder:
                     flush=True,
                 )
                 self._file.flush()
+                if self.recovery_store is not None:
+                    os.fsync(self._file.fileno())
             except Exception as exc:
                 stop_error = exc
             finally:
@@ -600,6 +647,9 @@ class VodRecorder:
             writer, self._writer = self._writer, None
             writer.shutdown(wait=True)
         self._stop_job = self._start_job = None
+        if self._journal is not None:
+            self._journal.finish(False)
+            self._journal.wait(.25)
         if self._file is not None:
             opened_file, self._file = self._file, None
             opened_file.close()
@@ -661,6 +711,7 @@ class VodRecorder:
             run_seed=self._run_seed,
             character_id=self._character_id,
             character_name=self._character_name,
+            recovery_id=self._recovery_id,
         )
 
     def should_capture(self) -> bool:
@@ -761,6 +812,8 @@ class VodRecorder:
 
     def _append_record(self, make_record, *, flush=False) -> None:
         if not self._background_writer:
+            if self._journal is not None:
+                self._journal.offer(make_record)
             self._write_record(make_record(), flush=flush)
             return
         self._raise_write_error()
@@ -778,6 +831,8 @@ class VodRecorder:
                 self._write_slots.release()
 
         try:
+            if self._journal is not None:
+                self._journal.offer(make_record)
             self._writer_executor().submit(write)
         except Exception:
             self._write_slots.release()
@@ -862,19 +917,22 @@ def load_vod(
                                       if version >= 12 else None))
 
 
-def save_recovery_copy(vod: LoadedVod) -> Path:
+def save_recovery_copy(vod: LoadedVod, *, destination: Path | None = None) -> Path:
     """Persist the in-memory portion of a failed recording without replacing its original.
 
     No summary is written: recovery must not claim that a failed run was
     finalized. Release the sole memory copy only after this function succeeds.
     """
-    from infra.data_storage import require_profile_write
+    from infra.data_storage import require_recording_recovery_write
 
     metadata = vod.metadata
-    parent = metadata.path.parent
-    require_profile_write(parent)
+    parent = Path(destination) if destination is not None else metadata.path.parent
+    require_recording_recovery_write(metadata.path.parent, parent)
+    parent.mkdir(parents=True, exist_ok=True)
     token = uuid4().hex
-    target = parent / f"recovered-{metadata.path.stem[:80]}-{token}.jsonl"
+    identity = session_id(metadata.recovery_id)
+    target = parent / (f"recovered-{identity}-memory.jsonl" if identity is not None
+                       else f"recovered-{metadata.path.stem[:80]}-{token}.jsonl")
     temp = parent / f".recovery-{token}.tmp"
     digest = hashlib.sha256()
 
@@ -887,6 +945,7 @@ def save_recovery_copy(vod: LoadedVod) -> Path:
             "run_seed": metadata.run_seed,
             "character_id": metadata.character_id,
             "character_name": metadata.character_name,
+            "recovery_id": identity,
         }
         for snapshot in vod.snapshots:
             yield _snapshot_to_record(snapshot)
@@ -910,7 +969,17 @@ def save_recovery_copy(vod: LoadedVod) -> Path:
             raise OSError("Recovery file could not be verified.")
         # Atomic, exclusive publication on the same volume. Do not replace any
         # existing recording, even if another process created the target.
-        os.link(temp, target)
+        if target.exists():
+            existing = hashlib.sha256()
+            with target.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    existing.update(chunk)
+            if existing.digest() != digest.digest():
+                # A prior, different recovery must not be overwritten.
+                target = parent / f"recovered-{token}-memory.jsonl"
+                os.link(temp, target)
+        else:
+            os.link(temp, target)
         clear_vod_metadata_cache()
         return target
     finally:
@@ -1188,6 +1257,7 @@ def _metadata_from_records(
             if metadata_record.get("character_name")
             else None
         ),
+        recovery_id=session_id(metadata_record.get("recovery_id")),
     )
 
 

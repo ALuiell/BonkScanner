@@ -73,7 +73,7 @@ class ActiveRecordingFeed:
         with self._lock:
             return tuple(state for state in self._states.values() if state.status == FINALIZE_FAILED)
 
-    def recover_failed(self, path: Path | str) -> Path:
+    def recover_failed(self, path: Path | str, *, saver=None) -> Path:
         """Export a verified recovery copy before releasing the failed revision."""
         from infra.vod_storage import save_recovery_copy
 
@@ -86,7 +86,7 @@ class ActiveRecordingFeed:
                 raise RuntimeError("Recovery already in progress.")
             self._recovering.add(key)
         try:
-            recovered = save_recovery_copy(state.loaded_vod)
+            recovered = (saver or save_recovery_copy)(state.loaded_vod)
             with self._lock:
                 if self._states.get(key) is state:
                     del self._states[key]

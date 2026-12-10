@@ -28,7 +28,8 @@ from app.merchant_analytics import MerchantAnalyticsService
 from app.roll_analytics import RollAnalyticsService
 from app.snapshot_store import LiveSnapshotStore
 from infra.overlay_server import LocalOverlayServer, OverlayStateStore
-from infra.vod_storage import VodRecorder
+from infra.vod_storage import RECORDINGS_DIR, VodRecorder
+from infra.recording_recovery import RecordingRecoveryStore, recovery_directory
 from core.tracker.live_run import LiveRunTracker
 
 
@@ -115,10 +116,22 @@ class AppCoordinator:
         )
         self.snapshot_store = LiveSnapshotStore()
         self.map_transition = MapTransition()
+        recovery_store = None
+        recovery_warning = None
+        try:
+            from infra.data_storage import register_profile_recovery_directory
+            recovery_root = recovery_directory(
+                RECORDINGS_DIR, self.recording_settings.read_recovery_directory())
+            register_profile_recovery_directory(RECORDINGS_DIR, recovery_root)
+            recovery_store = RecordingRecoveryStore(RECORDINGS_DIR, recovery_root)
+        except Exception as exc:
+            recovery_warning = f"Recovery storage unavailable: {exc}"
         self.vod_recorder = VodRecorder(
             interval_seconds=vod_interval_seconds,
             settings=self.recording_settings,
             write_in_background=True,
+            recovery_store=recovery_store,
+            recovery_warning=recovery_warning,
         )
         self.merchant_analytics = MerchantAnalyticsService()
         self.roll_analytics = RollAnalyticsService()

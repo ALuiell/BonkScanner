@@ -239,6 +239,7 @@ class VodLibrary:
         refresh_index: Callable[[], Sequence] | None = None,
         schedule: Callable[[Callable[[], None]], None] | None = None,
         active_recording_feed=None,
+        recovery_store=None,
     ) -> None:
         self._settings = settings or ConfigRecordingSettings()
         if load_cached is None:
@@ -247,6 +248,8 @@ class VodLibrary:
         self._last_recovery_attempts = {}
         self._next_recovery_poll = 0.0
         self._shutdown_recovery_attempted = False
+        self._recovery_store = recovery_store
+        self._recovery_poll_needed = recovery_store is not None
         if refresh_index is None:
             refresh_index = lambda: _refresh_vod_metadata_index(self._settings)
         self._index = tuple(load_cached())
@@ -389,7 +392,10 @@ class VodLibrary:
                 continue
             self._last_recovery_attempts[failed.path] = now
             try:
-                self._active_feed.recover_failed(failed.path)
+                if self._recovery_store is None:
+                    self._active_feed.recover_failed(failed.path)
+                else:
+                    self._active_feed.recover_failed(failed.path, saver=self._recovery_store.save_failed)
             except Exception as exc:
                 log_runtime_event("recording.recovery_failed", error=type(exc).__name__)
             else:
@@ -397,9 +403,10 @@ class VodLibrary:
 
     def ensure_failed_recovery(self) -> None:
         # The regular runtime tick calls this even with both library tabs hidden.
-        if self._disposed or not self._recover_failed_on_refresh or self._active_feed is None:
+        if self._disposed or not self._recover_failed_on_refresh:
             return
-        if not self._active_feed.failed_states():
+        failed = self._active_feed is not None and bool(self._active_feed.failed_states())
+        if not failed and not self._recovery_poll_needed:
             self._next_recovery_poll = 0.0
             return
         now = time.monotonic()
@@ -424,12 +431,35 @@ class VodLibrary:
 
         def work() -> None:
             self._recover_failed_records()
+            recovered_vods = ()
+            if self._recovery_store is not None:
+                from infra.crash_journal import log_runtime_event
+                try:
+                    self._recovery_store.recover_pending()
+                    self._recovery_poll_needed = self._recovery_store.pending_exists()
+                except PermissionError:
+                    # A second read-only window may browse published recovery
+                    # files but cannot promote or delete any pending journal.
+                    self._recovery_poll_needed = False
+                except Exception as exc:
+                    self._recovery_poll_needed = True
+                    log_runtime_event("recording.recovery_scan_failed", error=type(exc).__name__)
+                try:
+                    recovered_vods = tuple(vod_storage.list_vods(self._recovery_store.root))
+                except Exception as exc:
+                    log_runtime_event("recording.recovery_list_failed", error=type(exc).__name__)
             try:
                 vods = self._refresh_index()
                 error = None
             except Exception as exc:  # noqa: BLE001 -- reported to the tab
-                vods = []
+                # A failed primary index must not hide a durable recovery.
+                vods = self._index if recovered_vods else []
                 error = exc
+            if recovered_vods:
+                entries = {entry.path.resolve(): entry for entry in vods}
+                entries.update((entry.path.resolve(), entry) for entry in recovered_vods)
+                vods = sorted(entries.values(), key=lambda entry: entry.created_at, reverse=True)
+                error = None
 
             def apply_result() -> None:
                 if self._disposed or generation != self._refresh_generation:

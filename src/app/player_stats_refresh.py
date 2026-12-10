@@ -68,6 +68,7 @@ shadows it, and the ``except`` clauses depend on that.
 from __future__ import annotations
 
 from concurrent.futures import Future, InvalidStateError
+from infra.restartable_worker import WorkerProcessError
 from dataclasses import replace
 import time
 from typing import Any, Callable
@@ -224,9 +225,12 @@ class PlayerStatsRefresh:
                     return
                 try:
                     sample, activity = request.result()
-                except Exception:
+                except Exception as exc:
                     self._mark_unavailable()
-                    settle(False)
+                    if isinstance(exc, WorkerProcessError):
+                        settle(error=exc)
+                    else:
+                        settle(False)
                     return
                 if identity[1] and sample.stage_ptr and sample.stage_ptr != identity[1]:
                     settle(False)

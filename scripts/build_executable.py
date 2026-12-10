@@ -33,12 +33,19 @@ def verify_archive(exe, source_media):
         "projections.live_recording", "projections.powerup_history",
         "infra.vod_storage", "ui.tabs.player_stats.recordings",
         "ui.tabs.compare_runs.timeline",
+        "app.player_sample_worker", "infra.restartable_worker",
+        "infra.recording_recovery",
     )
     missing = [name for name in required if name not in modules]
     if missing:
         raise RuntimeError("Packaged module missing: " + ", ".join(missing))
+    native_worker_support = tuple(name for name in files
+                                  if name.rsplit("/", 1)[-1].lower() == "win32job.pyd")
+    if not native_worker_support:
+        raise RuntimeError("Packaged Windows job-object dependency is missing.")
     return {"media_files": len(expected), "required_modules": list(required),
-            "python_archive_modules": len(modules)}
+            "python_archive_modules": len(modules),
+            "native_worker_support": list(native_worker_support)}
 
 
 def main():

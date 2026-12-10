@@ -67,6 +67,13 @@ class ConfigRecordingSettings:
     #: Unlike `_INDEX_KEY` this one is new, so it gets an ordinary name.
     _MINIMUM_SNAPSHOT_COUNT_KEY = "recordings_minimum_snapshot_count"
 
+    def read_recovery_directory(self):
+        # Optional separate-volume destination; changing it takes effect on
+        # the next application start. The default is a per-profile directory
+        # under LocalAppData, outside the active recordings folder.
+        value = config.user_config.get("RECORDINGS_RECOVERY_DIRECTORY")
+        return value.strip() if isinstance(value, str) and value.strip() else None
+
     def read_minimum_snapshot_count(self) -> int:
         stored = config.user_config.get(self._MINIMUM_SNAPSHOT_COUNT_KEY)
         try:

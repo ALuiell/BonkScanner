@@ -221,6 +221,7 @@ class VodCapture:
         self._stop_options = None
         self._resume_after_split = False
         self._recovery_block_reported = False
+        self._last_recovery_warning = None
         self._start_job = None
         self._start_context = None
         self._start_retry_at = 0.0
@@ -520,6 +521,7 @@ class VodCapture:
         return vod_path
 
     def _publish_started(self, seed, stage_ptr, stage_index, run_time_seconds, generation, abandoned_restarts):
+        self._last_recovery_warning = None
         self._reset_snapshot_buffer()
         feed = self._active_recording_feed()
         if feed is not None:
@@ -675,6 +677,11 @@ class VodCapture:
             self._poll_interactive_stop(schedule_next=False)
             return None
         recorder = self._recorder()
+        if recorder.is_recording:
+            warning = getattr(recorder, "recovery_warning", None)
+            if isinstance(warning, str) and warning and warning != self._last_recovery_warning:
+                self._last_recovery_warning = warning
+                self._log(f"Recording backup degraded: {warning}", tag="warning")
         if recorder.is_recording and getattr(recorder, "write_failed", False) is True:
             self.stop_recording(log_message="Recording writer failed.",
                                 refresh_live_stats=False, finalize_snapshot=False)

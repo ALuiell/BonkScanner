@@ -233,6 +233,7 @@ class AppRuntime:
                 settings=self.coordinator.recording_settings,
                 schedule=schedule,
                 active_recording_feed=self.active_recording_feed,
+                recovery_store=getattr(self.vod_recorder, "recovery_store", None),
             )
         return self.vod_library
 

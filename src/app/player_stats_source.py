@@ -46,6 +46,12 @@ class FullPlayerSample:
         ):
             object.__setattr__(self, name, tuple(getattr(self, name)))
 
+    def __reduce__(self):
+        # MappingProxyType itself is not pickleable. This trusted, inherited
+        # local worker pipe reconstructs the same immutable sample boundary.
+        values = self.as_legacy_tuple()
+        return type(self), (dict(values[0]), *values[1:])
+
     def as_legacy_tuple(self) -> tuple[Any, ...]:
         return tuple(getattr(self, name) for name in self.__dataclass_fields__)
 
