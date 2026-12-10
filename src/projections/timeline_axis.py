@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import bisect
 from dataclasses import dataclass
+from collections.abc import Sequence
+from operator import index as as_index
 from math import isfinite
 
 from projections import formatting
@@ -34,12 +36,54 @@ def snapshot_times(snapshots, *, checkpoint=None) -> tuple[float, ...]:
     return tuple(values)
 
 
+@dataclass(frozen=True, eq=False)
+class AxisPositions(Sequence):
+    """Lazy normalized coordinates, so duration changes do not walk history."""
+    times: Sequence[float]
+    duration: float
+    mode: str = AXIS_TIME
+
+    def __len__(self):
+        return len(self.times)
+
+    def __getitem__(self, key):
+        if isinstance(key, slice):
+            return tuple(self[i] for i in range(*key.indices(len(self))))
+        i = as_index(key)
+        if i < 0:
+            i += len(self)
+        if not 0 <= i < len(self):
+            raise IndexError(key)
+        if self.mode == AXIS_PROGRESS:
+            return i / max(len(self) - 1, 1)
+        return max(0.0, min(1.0, self.times[i] / self.duration))
+
+    def __iter__(self):
+        if self.mode == AXIS_PROGRESS:
+            denominator = max(len(self) - 1, 1)
+            yield from (i / denominator for i in range(len(self)))
+        else:
+            yield from (max(0.0, min(1.0, value / self.duration)) for value in self.times)
+
+    def __eq__(self, other):
+        if self is other:
+            return True
+        if isinstance(other, AxisPositions):
+            if self.times is other.times:
+                return self.duration == other.duration and self.mode == other.mode
+            if len(self) != len(other):
+                return False
+        if not isinstance(other, Sequence):
+            return NotImplemented
+        return len(self) == len(other) and all(a == b for a, b in zip(self, other))
+
+
 @dataclass(frozen=True)
 class TimelineAxisProjection:
     """Prepared positions and nearest-snapshot lookup for one timeline lane."""
 
-    times: tuple[float, ...]
-    positions: tuple[float, ...]
+    times: Sequence[float]
+    positions: Sequence[float]
     duration: float
     mode: str
 
@@ -61,6 +105,13 @@ class TimelineAxisProjection:
             return 0
         return min(candidates, key=lambda index: (abs(self.positions[index] - target), index))
 
+    def with_duration(self, duration: float):
+        duration = max(float(duration), self.times[-1] if self.times else 0.0, 1.0)
+        if duration == self.duration:
+            return self
+        return TimelineAxisProjection(self.times, AxisPositions(self.times, duration, self.mode),
+                                      duration, self.mode)
+
     def nearest_time(self, target_time: float) -> int | None:
         return self.nearest_index(float(target_time) / max(self.duration, 1.0))
 
@@ -69,8 +120,8 @@ class TimelineAxisProjection:
 class SnapshotTimeIndex:
     """Prepared absolute-time lookup with stable earliest-index tie breaking."""
 
-    times: tuple[float, ...]
-    indices: tuple[int, ...]
+    times: Sequence[float]
+    indices: Sequence[int]
 
     @classmethod
     def build(cls, snapshots) -> "SnapshotTimeIndex":

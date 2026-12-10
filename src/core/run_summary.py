@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from itertools import islice
+from copy import copy
+from dataclasses import dataclass
 from core.cooperative import checked_iter
 
 import html
@@ -211,128 +213,120 @@ def stage_number_sequence(snapshots, *, checkpoint=None) -> tuple[int, ...]:
     return tuple(numbers)
 
 
-def build_stage_summary(snapshots, *, stage_numbers: tuple[int, ...] | None = None, checkpoint=None) -> list[dict[str, str]]:
-    """Summarize snapshots, using observed stage numbers when supplied by the live tracker."""
-    rows = default_stage_summary_rows()
-    if not snapshots:
+@dataclass(frozen=True)
+class _StageBucket:
+    first: object
+    last: object
+    first_kills: int | None
+    last_kills: int | None
+
+    def add(self, snapshot):
+        kills = getattr(snapshot, "mob_kills", None)
+        return _StageBucket(self.first, snapshot,
+                            self.first_kills if self.first_kills is not None else kills,
+                            kills if kills is not None else self.last_kills)
+
+
+class StageSummaryAccumulator:
+    """Prefix reducer: keep only the endpoints and confirmed item deltas."""
+
+    def __init__(self):
+        self.buckets = {}
+        self.gains = {i: empty_item_rarity_totals() for i in range(1, 5)}
+        self.baselines = {1: 0}
+        self.last_known_kills = None
+        self.initial_stage = self.current_stage = None
+        self.include_initial = False
+        self.item_tracker = None
+        self.previous = None
+
+    def fork(self):
+        other = copy(self)
+        other.buckets = self.buckets.copy()
+        other.gains = {i: values.copy() for i, values in self.gains.items()}
+        other.baselines = self.baselines.copy()
+        other.item_tracker = None if self.item_tracker is None else {
+            k: values.copy() for k, values in self.item_tracker.items()
+        }
+        return other
+
+    def _add_to_bucket(self, stage, snapshot):
+        bucket = self.buckets.get(stage)
+        kills = getattr(snapshot, "mob_kills", None)
+        self.buckets[stage] = (bucket.add(snapshot) if bucket is not None
+                               else _StageBucket(snapshot, snapshot, kills, kills))
+
+    def add(self, snapshot, stage_number=None):
+        if self.previous is None:
+            if stage_number is None:
+                stage_number = resolve_initial_stage_index(snapshot)
+            self.initial_stage = self.current_stage = stage_number
+            self.include_initial = raw_stage_index_to_stage_number(
+                getattr(snapshot, "stage_index", None)) == 1
+        elif stage_number is None:
+            stage_number = min(max(resolve_next_stage_index(
+                self.current_stage, self.previous, snapshot), self.current_stage), 4)
+
+        kills = getattr(snapshot, "mob_kills", None)
+        available = bool(getattr(snapshot, "items_available", True))
+        items = getattr(snapshot, "items", ())
+        if self.item_tracker is None and available:
+            self.item_tracker = create_stage_item_gain_tracker(() if self.include_initial else items)
+            if self.include_initial:
+                for rarity, count in update_stage_item_gain_tracker(self.item_tracker, items).items():
+                    self.gains[self.current_stage][rarity] += count
+        if self.previous is not None:
+            previous_stage = self.current_stage
+            self.current_stage = stage_number
+            closes_previous = (stage_number > previous_stage and (
+                is_stage_transition_boundary_snapshot(snapshot)
+                or is_explicit_raw_stage_transition(self.previous, snapshot)))
+            if closes_previous:
+                self._add_to_bucket(previous_stage, snapshot)
+            if stage_number > previous_stage:
+                baseline = kills if kills is not None else self.last_known_kills
+                if baseline is not None:
+                    self.baselines[stage_number] = max(0, int(baseline))
+            if self.item_tracker is not None and available:
+                credited = previous_stage if closes_previous else stage_number
+                for rarity, count in update_stage_item_gain_tracker(self.item_tracker, items).items():
+                    self.gains[credited][rarity] += count
+        self._add_to_bucket(self.current_stage, snapshot)
+        if kills is not None:
+            self.last_known_kills = max(0, int(kills))
+        self.previous = snapshot
+        return self.current_stage
+
+    def rows(self):
+        rows = default_stage_summary_rows()
+        for stage, bucket in self.buckets.items():
+            start = getattr(bucket.first, "game_time_seconds", None)
+            if stage == 1 and start is not None:
+                start = 0.0
+            elif stage == self.initial_stage:
+                inferred = infer_late_attach_stage_start_run_time(bucket.first, stage)
+                if inferred is not None:
+                    start = inferred
+            end = getattr(bucket.last, "game_time_seconds", None)
+            duration = format_elapsed_time(max(0.0, end - start)) if start is not None and end is not None else "--"
+            first_kills = self.baselines.get(stage, bucket.first_kills)
+            kills_text = (format_count(int(bucket.last_kills) - int(first_kills))
+                          if bucket.last_kills is not None else "--")
+            rows[stage - 1] = {
+                "label": f"Stage {stage}", "kills": kills_text, "time": duration,
+                "items": format_stage_item_rarity_summary(self.gains[stage]),
+                "item_rarities": self.gains[stage].copy(),
+            }
+        reconcile_stage_summary_kills(rows, (self.previous,) if self.previous is not None else ())
         return rows
 
-    stage_buckets: dict[int, list[object]] = {index: [] for index in range(1, 5)}
-    stage_item_gains: dict[int, dict[str, int]] = {
-        index: empty_item_rarity_totals() for index in range(1, 5)
-    }
-    stage_kill_baselines: dict[int, int] = {1: 0}
-    last_known_mob_kills: int | None = None
-    if stage_numbers is None:
-        stage_numbers = stage_number_sequence(snapshots, checkpoint=checkpoint)
-    initial_stage_index = stage_numbers[0]
-    current_stage_index = initial_stage_index
-    # A late attach on the first map has no earlier inventory baseline.  Since
-    # every item visible there belongs to Stage 1, seed the delta tracker from
-    # an empty inventory so the first readable item list is included.
-    include_initial_stage_one_items = (
-        raw_stage_index_to_stage_number(getattr(snapshots[0], "stage_index", None)) == 1
-    )
-    item_gain_tracker = None
-    previous_snapshot = None
-    for position, snapshot in enumerate(checked_iter(snapshots, checkpoint)):
-        snapshot_mob_kills = getattr(snapshot, "mob_kills", None)
-        items_available = bool(getattr(snapshot, "items_available", True))
-        if item_gain_tracker is None and items_available:
-            initial_items = () if include_initial_stage_one_items else getattr(snapshot, "items", ())
-            item_gain_tracker = create_stage_item_gain_tracker(initial_items)
-            if include_initial_stage_one_items:
-                item_gains = update_stage_item_gain_tracker(
-                    item_gain_tracker,
-                    getattr(snapshot, "items", ()),
-                )
-                for rarity, count in item_gains.items():
-                    stage_item_gains[current_stage_index][rarity] += count
-        if previous_snapshot is not None:
-            previous_stage_index = current_stage_index
-            current_stage_index = stage_numbers[position]
-            closes_previous_stage = (
-                current_stage_index > previous_stage_index
-                and (
-                    is_stage_transition_boundary_snapshot(snapshot)
-                    or is_explicit_raw_stage_transition(previous_snapshot, snapshot)
-                )
-            )
-            if closes_previous_stage:
-                stage_buckets[previous_stage_index].append(snapshot)
-            if current_stage_index > previous_stage_index:
-                baseline = getattr(snapshot, "mob_kills", None)
-                if baseline is None:
-                    baseline = last_known_mob_kills
-                if baseline is not None:
-                    stage_kill_baselines[current_stage_index] = max(0, int(baseline))
-            if item_gain_tracker is not None and items_available:
-                item_gains = update_stage_item_gain_tracker(
-                    item_gain_tracker,
-                    getattr(snapshot, "items", ()),
-                )
-                # Credit a closing snapshot's gains to the stage it closes, not
-                # to the one just entered.  ``current_stage_index`` was advanced
-                # a few lines above, so without this every pickup made in the
-                # tail of the outgoing stage -- visible only on the first read
-                # taken after the transition -- landed on the incoming stage.
-                # Time and kills already got this treatment: the bucket append
-                # and the kill baseline above use exactly the same predicate.
-                # The item path was the asymmetry.
-                credited_stage_index = (
-                    previous_stage_index if closes_previous_stage else current_stage_index
-                )
-                for rarity, count in item_gains.items():
-                    stage_item_gains[credited_stage_index][rarity] += count
-        stage_buckets[current_stage_index].append(snapshot)
-        if snapshot_mob_kills is not None:
-            last_known_mob_kills = max(0, int(snapshot_mob_kills))
-        previous_snapshot = snapshot
 
-    for stage_index, bucket in stage_buckets.items():
-        if not bucket:
-            continue
-        first_snapshot = bucket[0]
-        last_snapshot = bucket[-1]
-        start_run_time = getattr(first_snapshot, "game_time_seconds", None)
-        if stage_index == 1 and start_run_time is not None:
-            start_run_time = 0.0
-        elif stage_index == initial_stage_index:
-            inferred_start_run_time = infer_late_attach_stage_start_run_time(
-                first_snapshot,
-                stage_index,
-            )
-            if inferred_start_run_time is not None:
-                start_run_time = inferred_start_run_time
-        end_run_time = getattr(last_snapshot, "game_time_seconds", None)
-        duration_text = "--"
-        if start_run_time is not None and end_run_time is not None:
-            duration_text = format_elapsed_time(max(0.0, end_run_time - start_run_time))
-
-        kills_text = "--"
-        kill_snapshots = [
-            candidate
-            for candidate in checked_iter(bucket, checkpoint)
-            if getattr(candidate, "mob_kills", None) is not None
-        ]
-        if kill_snapshots:
-            first_kills = stage_kill_baselines.get(stage_index)
-            if first_kills is None:
-                first_kills = getattr(kill_snapshots[0], "mob_kills", None)
-            last_kills = getattr(kill_snapshots[-1], "mob_kills", None)
-            kills_text = format_count(int(last_kills) - int(first_kills))
-
-        items_text = format_stage_item_rarity_summary(stage_item_gains[stage_index])
-        rows[stage_index - 1] = {
-            "label": f"Stage {stage_index}",
-            "kills": kills_text,
-            "time": duration_text,
-            "items": items_text,
-            "item_rarities": dict(stage_item_gains[stage_index]),
-        }
-
-    reconcile_stage_summary_kills(rows, snapshots)
-    return rows
+def build_stage_summary(snapshots, *, stage_numbers: tuple[int, ...] | None = None, checkpoint=None) -> list[dict[str, str]]:
+    """Summarize a recording using the same reducer as live append updates."""
+    reducer = StageSummaryAccumulator()
+    for position, snapshot in enumerate(checked_iter(snapshots or (), checkpoint)):
+        reducer.add(snapshot, None if stage_numbers is None else stage_numbers[position])
+    return reducer.rows()
 
 
 def reconcile_stage_summary_kills(rows: list[dict[str, str]], snapshots) -> None:

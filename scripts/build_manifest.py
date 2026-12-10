@@ -9,6 +9,7 @@ import argparse
 import hashlib
 from importlib import metadata
 import json
+import os
 from pathlib import Path
 import platform
 import subprocess
@@ -61,7 +62,8 @@ def git_info(*arguments):
 
 
 def input_files():
-    paths = [ROOT / "build_exe.bat", LOCK, Path(__file__).resolve()]
+    paths = [ROOT / "build_exe.bat", LOCK, Path(__file__).resolve(),
+             ROOT / "scripts" / "build_executable.py"]
     paths.extend(p for p in (ROOT / "src").rglob("*") if p.is_file()
                  and not {"__pycache__", "tests"}.intersection(p.relative_to(ROOT / "src").parts))
     paths.extend(p for p in (ROOT / "scripts" / "pyinstaller_hooks").rglob("*")
@@ -80,6 +82,7 @@ def capture_inputs():
         "python": sys.version,
         "implementation": platform.python_implementation(),
         "machine": platform.machine(),
+        "build_environment": {key: os.environ.get(key) for key in ("SOURCE_DATE_EPOCH", "PYTHONHASHSEED")},
         "locked_dependencies": locked,
         "installed_distributions": dict(sorted((d.metadata["Name"], d.version) for d in metadata.distributions())),
         "source_files_sha256": input_files(),

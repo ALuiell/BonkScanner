@@ -162,6 +162,9 @@ class PlayerStatsRefresh:
         self._sampler = None
         self._post_sample = None
         self._pending_sample = None
+        self._pending_source = None
+        self._pending_apply = None
+        self._pending_started_at = None
         self._sampling_stopped = False
 
     def use_background_sampler(self, sampler, post_to_ui) -> None:
@@ -171,6 +174,7 @@ class PlayerStatsRefresh:
     def stop_sampling(self):
         self._sampling_stopped = True
         pending, self._pending_sample = self._pending_sample, None
+        self._pending_source = self._pending_apply = self._pending_started_at = None
         if pending is not None:
             try:
                 pending.set_result(False)
@@ -197,6 +201,8 @@ class PlayerStatsRefresh:
         active_run = identity[0] in (RuntimeGameMode.IN_GAME, RuntimeGameMode.PAUSED_IN_GAME)
         request = self._sampler.submit(self._memory_service().optional_full_stats_requested(), active_run)
         applied = self._pending_sample = Future()
+        self._pending_source = request
+        self._pending_started_at = time.monotonic()
 
         def settle(value=False, *, error=None):
             try:
@@ -207,33 +213,38 @@ class PlayerStatsRefresh:
             except InvalidStateError:
                 pass  # Another terminal path won (including shutdown).
 
-        def deliver(job):
-            if applied.done():
+        def apply():
+            if applied.done() or self._pending_sample is not applied or not request.done():
                 return
-            def apply():
-                if applied.done() or self._pending_sample is not applied:
+            try:
+                if (self._sampling_stopped or self._shutdown_requested()
+                        or self._sample_identity() != identity
+                        or time.monotonic() - self._pending_started_at >= 30.0):
+                    settle(False)
                     return
                 try:
-                    if self._sampling_stopped or self._shutdown_requested() or self._sample_identity() != identity:
-                        settle(False)
-                        return
-                    try:
-                        sample, activity = job.result()
-                    except Exception:
-                        self._mark_unavailable()
-                        settle(False)
-                        return
-                    if identity[1] and sample.stage_ptr and sample.stage_ptr != identity[1]:
-                        settle(False)
-                        return
-                    self._memory_service().accept_sample_match(sample)
-                    settle(self._apply_sample(sample, status_text, activity=activity))
-                except Exception as exc:
-                    settle(error=exc)
-                finally:
-                    if self._pending_sample is applied:
-                        self._pending_sample = None
+                    sample, activity = request.result()
+                except Exception:
+                    self._mark_unavailable()
+                    settle(False)
+                    return
+                if identity[1] and sample.stage_ptr and sample.stage_ptr != identity[1]:
+                    settle(False)
+                    return
+                self._memory_service().accept_sample_match(sample)
+                settle(self._apply_sample(sample, status_text, activity=activity))
+            except Exception as exc:
+                settle(error=exc)
+            finally:
+                if self._pending_sample is applied:
+                    self._pending_sample = None
+                    self._pending_source = self._pending_apply = self._pending_started_at = None
 
+        self._pending_apply = apply
+
+        def deliver(_job):
+            if applied.done():
+                return
             try:
                 if self._post_sample(apply) is False:
                     settle(False)
@@ -258,6 +269,21 @@ class PlayerStatsRefresh:
         """
         if self._shutdown_requested():
             return
+        # If the dispatcher accepted a callback but lost it, the GUI's
+        # ordinary tick consumes the already-completed source exactly once.
+        # An unfinished native call remains owned by its original worker.
+        source = self._pending_source
+        if (source is not None and not source.done() and self._pending_started_at is not None
+                and time.monotonic() - self._pending_started_at >= 30.0):
+            # Cancellation succeeds only if the physical work never started.
+            # Never replace a running native call with an overlapping one.
+            source.cancel()
+        if source is not None and source.done():
+            if self._pending_sample is not None and not self._pending_sample.done():
+                self._pending_apply()
+            elif self._pending_sample is not None:
+                self._pending_sample = None
+                self._pending_source = self._pending_apply = self._pending_started_at = None
         self._coordinator_tick()
 
     def refresh_now(
@@ -303,7 +329,10 @@ class PlayerStatsRefresh:
             )
             if capture_payload is None:
                 return False
-            recorder.capture(capture_payload)
+            snapshot = recorder.capture(capture_payload)
+            feed = self._active_recording_feed()
+            if feed is not None and feed.active_state is not None:
+                feed.append(recorder.current_metadata(), snapshot)
             return True
         if self._sampler is not None:
             if self._sampling_stopped or self._shutdown_requested():

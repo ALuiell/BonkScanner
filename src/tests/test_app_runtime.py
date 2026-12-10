@@ -188,6 +188,51 @@ class AppRuntimeTests(unittest.TestCase):
             apply.assert_not_called()
         self.assertEqual(len(submitted), 3)
 
+    def test_lost_ui_dispatch_is_recovered_on_tick_exactly_once(self):
+        runtime = AppRuntime(_Coordinator([]), _ports([], []))
+        runtime.run_lifecycle = SimpleNamespace(state_for_refresh=lambda *_: RuntimeGameState(
+            mode=RuntimeGameMode.IN_GAME, current_stage_ptr=42))
+        service = runtime.player_stats_refresh
+        work, callbacks = Future(), []
+        service.use_background_sampler(SimpleNamespace(submit=lambda *_: work), callbacks.append)
+        with patch.object(service, "_coordinator_tick"), patch.object(
+                service._memory_service(), "accept_sample_match"), patch.object(
+                service, "_apply_sample", return_value=True) as apply:
+            result = service.refresh_now()
+            work.set_result((SimpleNamespace(stage_ptr=42), {}))
+            self.assertFalse(result.done())
+            service.tick()
+            self.assertTrue(result.result())
+            callbacks.pop()()
+            service.tick()
+            apply.assert_called_once()
+
+    def test_queued_timeout_cancels_and_running_timeout_never_overlaps(self):
+        runtime = AppRuntime(_Coordinator([]), _ports([], []))
+        runtime.run_lifecycle = SimpleNamespace(state_for_refresh=lambda *_: RuntimeGameState(
+            mode=RuntimeGameMode.IN_GAME, current_stage_ptr=42))
+        service = runtime.player_stats_refresh
+        queued, running = Future(), Future()
+        self.assertTrue(running.set_running_or_notify_cancel())
+        jobs = iter((queued, running))
+        service.use_background_sampler(SimpleNamespace(submit=lambda *_: next(jobs)), lambda cb: True)
+        with patch.object(service, "_coordinator_tick"), patch.object(service, "_apply_sample") as apply, patch(
+                "app.player_stats_refresh.time.monotonic", return_value=0.0) as clock:
+            first = service.refresh_now()
+            clock.return_value = 31.0
+            service.tick()
+            self.assertTrue(queued.cancelled())
+            self.assertFalse(first.result())
+            second = service.refresh_now()
+            clock.return_value = 62.0
+            service.tick()
+            self.assertFalse(running.cancelled())
+            self.assertIs(service.refresh_now(), second)
+            running.set_result((SimpleNamespace(stage_ptr=42), {}))
+            service.tick()
+            self.assertFalse(second.result())
+            apply.assert_not_called()
+
     def test_roll_collection_demands_context_without_live_tab_or_recording(self):
         runtime = AppRuntime(_Coordinator([]), _ports([], [], roll_analytics_active=True))
         with patch("app.runtime.in_game_overlay_requires_player_stats_refresh", return_value=False), patch(

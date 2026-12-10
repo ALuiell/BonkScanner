@@ -245,6 +245,8 @@ class VodLibrary:
             load_cached = lambda: _load_cached_vods(self._settings)
         self._recover_failed_on_refresh = refresh_index is None
         self._last_recovery_attempts = {}
+        self._next_recovery_poll = 0.0
+        self._shutdown_recovery_attempted = False
         if refresh_index is None:
             refresh_index = lambda: _refresh_vod_metadata_index(self._settings)
         self._index = tuple(load_cached())
@@ -374,6 +376,38 @@ class VodLibrary:
                     self._open_recordings[before] = loaded
         return loaded
 
+    def _recover_failed_records(self, *, force=False):
+        if not self._recover_failed_on_refresh or self._active_feed is None:
+            return
+        from infra.crash_journal import log_runtime_event
+        for failed in self._active_feed.failed_states():
+            if self._disposed and not force:
+                break
+            now = time.monotonic()
+            last = self._last_recovery_attempts.get(failed.path)
+            if not force and last is not None and now - last < 30:
+                continue
+            self._last_recovery_attempts[failed.path] = now
+            try:
+                self._active_feed.recover_failed(failed.path)
+            except Exception as exc:
+                log_runtime_event("recording.recovery_failed", error=type(exc).__name__)
+            else:
+                self._last_recovery_attempts.pop(failed.path, None)
+
+    def ensure_failed_recovery(self) -> None:
+        # The regular runtime tick calls this even with both library tabs hidden.
+        if self._disposed or not self._recover_failed_on_refresh or self._active_feed is None:
+            return
+        if not self._active_feed.failed_states():
+            self._next_recovery_poll = 0.0
+            return
+        now = time.monotonic()
+        if self._refreshing or now < self._next_recovery_poll:
+            return
+        self._next_recovery_poll = now + 30.0
+        self.ensure_refresh()
+
     def ensure_refresh(self) -> None:
         """Start a metadata refresh unless one is already in flight.
 
@@ -389,22 +423,7 @@ class VodLibrary:
         generation = self._refresh_generation
 
         def work() -> None:
-            if self._recover_failed_on_refresh and self._active_feed is not None:
-                from infra.crash_journal import log_runtime_event
-                for failed in self._active_feed.failed_states():
-                    if self._disposed:
-                        break
-                    now = time.monotonic()
-                    last = self._last_recovery_attempts.get(failed.path)
-                    if last is not None and now - last < 30:
-                        continue
-                    self._last_recovery_attempts[failed.path] = now
-                    try:
-                        self._active_feed.recover_failed(failed.path)
-                    except Exception as exc:
-                        log_runtime_event("recording.recovery_failed", error=type(exc).__name__)
-                    else:
-                        self._last_recovery_attempts.pop(failed.path, None)
+            self._recover_failed_records()
             try:
                 vods = self._refresh_index()
                 error = None
@@ -505,6 +524,24 @@ class VodLibrary:
         if thread is not None and callable(is_alive) and is_alive():
             return ("vod-metadata-index",)
         self._thread = None
+        # A recorder can fail during close, after the UI dispatcher has been
+        # disabled. Give that sole in-memory revision a final bounded attempt.
+        if (self._recover_failed_on_refresh and not self._shutdown_recovery_attempted
+                and self._active_feed is not None and self._active_feed.failed_states()
+                and not deadline.expired()):
+            self._shutdown_recovery_attempted = True
+            recovery = threading.Thread(target=lambda: self._recover_failed_records(force=True),
+                                        name="vod-shutdown-recovery", daemon=True)
+            self._thread = recovery
+            try:
+                recovery.start()
+            except Exception:
+                self._thread = None
+                return ()
+            recovery.join(timeout=deadline.remaining_seconds())
+            if recovery.is_alive():
+                return ("vod-failed-recovery",)
+            self._thread = None
         return ()
 
     def _marshal(self, callback: Callable[[], None]) -> bool:

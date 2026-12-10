@@ -212,11 +212,16 @@ class AppRuntime:
                 self.ports.post_to_ui,
             )
         self.coordinator.start_refresh_loop(
-            tick=self.player_stats_refresh.tick,
+            tick=self._refresh_tick,
             schedule=schedule,
             is_active=is_active,
             interval_ms=interval_ms,
         )
+
+    def _refresh_tick(self):
+        self.player_stats_refresh.tick()
+        if self.vod_library is not None:
+            self.vod_library.ensure_failed_recovery()
 
     def create_vod_library(
         self,
@@ -264,6 +269,10 @@ class AppRuntime:
         return self._shutdown_io_finished
 
     def _finish_recording_shutdown(self, job):
+        if job is None and (self.vod_recorder.is_recording
+                or self.vod_capture.is_finalizing() or self.vod_capture.is_starting()):
+            self._shutdown_timeouts.append("vod_recorder")
+            return
         if job is not None:
             self._step("vod_recorder.write", job.result)
             self._step("vod_recorder", lambda: self.vod_capture.stop_recording(
@@ -305,7 +314,7 @@ class AppRuntime:
         )
         timed_out.extend(f"in_game_overlay.{name}" for name in self._pending(overlay_result))
         if self._shutdown_jobs is None:
-            if ((self.vod_recorder.is_recording or self.vod_capture.is_finalizing())
+            if ((self.vod_recorder.is_recording or self.vod_capture.is_finalizing() or self.vod_capture.is_starting())
                     and hasattr(self.vod_recorder, "begin_stop")):
                 job = self._step("vod_recorder", self.vod_capture.begin_stop_for_shutdown)
                 if self._wait_shutdown_job("vod_recorder", job, deadline):
@@ -323,6 +332,10 @@ class AppRuntime:
             timed_out.extend(
                 f"vod_library.{name}" for name in self._pending(library_result)
             )
+        unrecovered = self.active_recording_feed.failed_states()
+        if unrecovered:
+            self._shutdown_errors.append(("vod_recovery",
+                f"{len(unrecovered)} recording(s) could not be recovered to disk."))
         server_result = self._step(
             "overlay_server",
             lambda: self._with_deadline(self.ports.close_overlay_server, deadline),

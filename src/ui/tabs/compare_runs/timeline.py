@@ -10,6 +10,8 @@ from ui import i18n as l10n
 
 from dataclasses import dataclass
 from math import isfinite
+from collections.abc import Sequence
+from core.append_history import SnapshotHistory
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
@@ -29,6 +31,7 @@ from projections.timeline_axis import (
     AXIS_MODES,
     AXIS_PROGRESS,
     AXIS_TIME,
+    AxisPositions,
     snapshot_times,
 )
 from ui.timeline_visuals import (
@@ -81,11 +84,11 @@ def shared_series_scales(
         for model in (model_a, model_b):
             series = model.series(key)
             if series is not None:
-                values.extend(
-                    float(value)
-                    for value in series.values
-                    if value is not None and isfinite(float(value))
-                )
+                if series.finite_max is not None:
+                    values.append(series.finite_max)
+                else:
+                    values.extend(float(value) for value in series.values
+                                  if value is not None and isfinite(float(value)))
             if key in capped:
                 values.extend(float(step.value) for step in model.caps(key))
         scales[key] = max((value for value in values if value >= 0.0), default=1.0) or 1.0
@@ -116,10 +119,10 @@ def stage_start_deltas(
 
 @dataclass(frozen=True)
 class _Lane:
-    snapshots: tuple
+    snapshots: Sequence
     model: scrubber_model.ScrubberModel
-    times: tuple[float, ...]
-    positions: tuple[float, ...]
+    times: Sequence[float]
+    positions: Sequence[float]
 
 
 class CompareRunsTimeline(QWidget):
@@ -244,8 +247,12 @@ class CompareRunsTimeline(QWidget):
         """Install one prepared lane without rebuilding the other lane's model."""
         keys = tuple(dict.fromkeys(series_keys))
         caps = tuple(dict.fromkeys(cap_keys))
-        snapshots = tuple(getattr(vod, "snapshots", ()) or ())
-        prepared_times = tuple(getattr(projection, "times", ()) or ())
+        snapshots = getattr(vod, "snapshots", ()) or ()
+        if not isinstance(snapshots, (tuple, SnapshotHistory)):
+            snapshots = tuple(snapshots)
+        prepared_times = getattr(projection, "times", ()) or ()
+        if not isinstance(prepared_times, (tuple, SnapshotHistory)):
+            prepared_times = tuple(prepared_times)
         times = (
             prepared_times
             if len(prepared_times) == len(snapshots)
@@ -359,14 +366,8 @@ class CompareRunsTimeline(QWidget):
             1.0,
         )
         self._common_duration = common_duration
-        def positions(lane: _Lane) -> tuple[float, ...]:
-            if self._axis_mode == AXIS_PROGRESS:
-                denominator = max(len(lane.times) - 1, 1)
-                return tuple(index / denominator for index in range(len(lane.times)))
-            return tuple(
-                max(0.0, min(1.0, value / common_duration))
-                for value in lane.times
-            )
+        def positions(lane: _Lane):
+            return AxisPositions(lane.times, common_duration, self._axis_mode)
 
         self._lane_a = _Lane(
             self._lane_a.snapshots,

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from collections.abc import Sequence
 from math import isfinite
 
 
@@ -76,7 +77,7 @@ class PowerupObservation:
 
 @dataclass(frozen=True)
 class PowerupHistory:
-    observations: tuple[PowerupObservation, ...] = ()
+    observations: Sequence[PowerupObservation] = ()
     finalized: bool = False
 
 

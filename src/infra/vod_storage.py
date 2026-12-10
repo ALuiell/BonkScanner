@@ -31,6 +31,7 @@ from core.stats.formats import PlayerStatFormat, WeaponStatFormat
 from core.stats.weapon_tracker import WEAPON_TRACKER_METRIC_ORDER, calculate_weapon_tracker_row
 from core.vod_capture import VodCapturePayload
 from core.powerup_history import PowerupHistory, PowerupObservation
+from core.append_history import SnapshotHistory
 from core.stats.types import ChaosTomeSnapshot, ChaosTomeStatSnapshot, ChargeShrineSnapshot, ChargeShrineStatSnapshot, DamageSourceSnapshot, PlayerStatValue, TomeSnapshot, WeaponSnapshot, WeaponStatValue
 
 
@@ -372,10 +373,12 @@ class VodRecorder:
         self._character_id: int | None = None
         self._character_name: str | None = None
         self._final_duration_seconds: int | None = None
-        self.powerup_history = PowerupHistory()
+        self.powerup_history = PowerupHistory(SnapshotHistory())
+        self._last_valid_powerup = None
         self._background_writer = write_in_background
         self._writer = None
         self._stop_job = None
+        self._start_job = None
         self._write_error = None
         self._write_slots = threading.BoundedSemaphore(128)
 
@@ -390,16 +393,52 @@ class VodRecorder:
             int(value),
         )
 
-    def start(
-        self,
-        *,
-        name: str | None = None,
-        seed: int | None = None,
-        character_id: int | None = None,
-        character_name: str | None = None,
-    ) -> Path:
-        if self.is_recording or self._file is not None or self._stop_job is not None:
-            raise RuntimeError("VOD recorder is already active or finalizing.")
+    def _require_idle(self):
+        if (self.is_recording or self._file is not None
+                or self._stop_job is not None or self._start_job is not None):
+            raise RuntimeError("VOD recorder is already active, starting or finalizing.")
+
+    @property
+    def is_starting(self):
+        return self._start_job is not None
+
+    def start(self, *, name=None, seed=None, character_id=None, character_name=None) -> Path:
+        self._require_idle()
+        return self._start_file(name=name, seed=seed, character_id=character_id,
+                                character_name=character_name, activate=True)
+
+    def begin_start(self, *, name=None, seed=None, character_id=None, character_name=None):
+        self._require_idle()
+        self._start_job = self._writer_executor().submit(
+            self._start_file, name=name, seed=seed, character_id=character_id,
+            character_name=character_name, activate=False)
+        return self._start_job
+
+    def finish_start(self, job):
+        if self._start_job is not job or not job.done():
+            raise RuntimeError("Recording start has not completed.")
+        try:
+            path = job.result()
+            self.is_recording = True
+            return path
+        finally:
+            self._start_job = None
+
+    def begin_stop_after_start(self):
+        if self._stop_job is not None:
+            return self._stop_job
+        job = self._start_job
+        if job is None:
+            raise RuntimeError("No recording start is pending.")
+        # Same single disk owner: header completes (or fails) before cleanup.
+        def abort():
+            job.result()
+            self._final_duration_seconds = self.elapsed_seconds()
+            return self._finish_stop()
+        self._stop_job = self._writer_executor().submit(abort)
+        return self._stop_job
+
+    def _start_file(self, *, name, seed, character_id, character_name, activate) -> Path:
         self._write_error = None
         from infra.data_storage import require_profile_write
         require_profile_write(self.vods_dir)
@@ -421,7 +460,8 @@ class VodRecorder:
         self.last_snapshot_time = None
         self.snapshot_count = 0
         self.is_recording = False
-        self.powerup_history = PowerupHistory()
+        self.powerup_history = PowerupHistory(SnapshotHistory())
+        self._last_valid_powerup = None
         try:
             self._file = self.path.open("w", encoding="utf-8")
             self._write_record(
@@ -461,16 +501,18 @@ class VodRecorder:
             self._character_name = None
             self._final_duration_seconds = None
             raise
-        self.is_recording = True
+        self.is_recording = activate
         return self.path
 
     def stop(self) -> str:
+        if self._stop_job is None and self._start_job is None and not self.is_recording and self._file is None:
+            return "kept"
         if self._stop_job is not None or self._writer is not None:
-            job = self.begin_stop()
+            job = self.begin_stop_after_start() if self._start_job is not None else self.begin_stop()
             try:
                 return job.result()
             finally:
-                self._stop_job = None
+                self._stop_job = self._start_job = None
         self.is_recording = False
         return self._finish_stop()
 
@@ -484,9 +526,11 @@ class VodRecorder:
         try:
             return job.result()
         finally:
-            self._stop_job = None
+            self._stop_job = self._start_job = None
 
     def begin_stop(self):
+        if self._start_job is not None:
+            return self.begin_stop_after_start()
         if self._stop_job is None:
             self._final_duration_seconds = self.elapsed_seconds()
             was_recording = self.is_recording
@@ -555,7 +599,7 @@ class VodRecorder:
         if self._writer is not None:
             writer, self._writer = self._writer, None
             writer.shutdown(wait=True)
-        self._stop_job = None
+        self._stop_job = self._start_job = None
         if self._file is not None:
             opened_file, self._file = self._file, None
             opened_file.close()
@@ -564,10 +608,11 @@ class VodRecorder:
     def observe_powerups(self, observation: PowerupObservation) -> PowerupHistory:
         if not self.is_recording:
             return self.powerup_history
+        self._raise_write_error()
         observations = self.powerup_history.observations
         if observations and observation.captured_at <= observations[-1].captured_at:
             return self.powerup_history
-        previous = next((o for o in reversed(observations) if o.valid), None)
+        previous = self._last_valid_powerup
         if previous is not None and observation.valid and (
                 (observation.run_id is not None and previous.run_id is not None
                  and observation.run_id != previous.run_id)
@@ -577,7 +622,11 @@ class VodRecorder:
             # fast sample to the old file while that transition is pending.
             observation = PowerupObservation(observation.captured_at, None, None,
                                              previous.run_id, False)
-        self.powerup_history = PowerupHistory(observations + (observation,))
+        if not isinstance(observations, SnapshotHistory):
+            observations = SnapshotHistory().extend(observations)
+        self.powerup_history = PowerupHistory(observations.append(observation))
+        if observation.valid:
+            self._last_valid_powerup = observation
         # Small append-only observations; never copy full player-stat snapshots.
         self._append_record(observation.to_record)
         return self.powerup_history
@@ -630,6 +679,7 @@ class VodRecorder:
         if not self.is_recording or self._file is None:
             raise RuntimeError("VOD recorder is not active.")
 
+        self._raise_write_error()
         now = self.clock()
         if payload.mob_kills is not None:
             current_mob_kills = max(0, int(payload.mob_kills))
@@ -700,6 +750,10 @@ class VodRecorder:
         if self._writer is None:
             self._writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="vod-writer")
         return self._writer
+
+    @property
+    def write_failed(self) -> bool:
+        return self._write_error is not None
 
     def _raise_write_error(self):
         if self._write_error is not None:

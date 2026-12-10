@@ -218,6 +218,14 @@ class VodCapture:
         self._manual_stop_started_at = None
         self._manual_stop_warned = False
         self._manual_stop_transferred = False
+        self._stop_options = None
+        self._resume_after_split = False
+        self._recovery_block_reported = False
+        self._start_job = None
+        self._start_context = None
+        self._start_retry_at = 0.0
+        self._start_wait_since = None
+        self._start_warned = False
 
     # -- read-only views the UI needs -------------------------------------
 
@@ -234,7 +242,7 @@ class VodCapture:
 
     def is_recording_armed(self) -> bool:
         auto_recording_enabled = bool(getattr(config, "AUTO_START_RECORDING", False))
-        return bool(self.player_stats_recording_armed) or bool(
+        return bool(self.player_stats_recording_armed or self._resume_after_split) or bool(
             auto_recording_enabled and not self.player_stats_auto_recording_suppressed
         )
 
@@ -281,29 +289,115 @@ class VodCapture:
     def is_finalizing(self) -> bool:
         return self._manual_stop_job is not None
 
-    def _begin_interactive_stop(self):
+    def is_starting(self) -> bool:
+        return self._start_job is not None
+
+    def _poll_start(self, *, schedule_next=True, expected_job=None):
+        job = self._start_job
+        if job is None or (expected_job is not None and expected_job is not job):
+            return
+        if not job.done():
+            if not self._start_warned and self._clock() - self._start_wait_since >= 15.0:
+                self._start_warned = True
+                self._log("Recording startup is still waiting for disk I/O.", tag="warning")
+            if schedule_next:
+                try:
+                    self._finalization_scheduler(50, lambda job=job: self._poll_start(expected_job=job))
+                except Exception:
+                    # The unconditional lifecycle tick is the fallback.
+                    pass
+            return
+        context = self._start_context
+        self._start_job = self._start_context = None
+        recorder = self._recorder()
         try:
-            job = self.begin_stop_for_shutdown()
+            path = recorder.finish_start(job)
+        except Exception as exc:
+            self._start_retry_at = self._clock() + 30.0
+            message = f"Could not start recording: {exc}"
+            self._log(message, tag="error")
+            self._player_stats_view().set_recording_status_text(message)
+            self._player_stats_view().refresh_player_stats_timeline_ui()
+            return
+        seed, stage_ptr, stage_index, run_time, generation, abandoned = context
+        try:
+            state = self._run_lifecycle().state_for_refresh()
+            still_current = (self._recording_generation() == generation
+                             and self._abandoned_restart_count() == abandoned
+                             and state.mode in (RuntimeGameMode.IN_GAME, RuntimeGameMode.PAUSED_IN_GAME))
+            if still_current:
+                current = self._read_recording_state()
+                timer = self._read_run_timer()
+                # An unacknowledged header contains no observations. When
+                # identity is uncertain, close that empty file and re-arm.
+                if seed is not None and (current is None or current.map_seed != seed):
+                    still_current = False
+                if stage_ptr and (current is None or current.current_stage_ptr != stage_ptr):
+                    still_current = False
+                if run_time is not None and (timer is None or
+                        timer + PLAYER_STATS_RUN_TIMER_RESET_TOLERANCE_SECONDS < run_time):
+                    still_current = False
+                still_current = (still_current and self._recording_generation() == generation
+                                 and self._abandoned_restart_count() == abandoned)
+        except Exception:
+            still_current = False
+        if not still_current:
+            # No sample may enter a file that started after its run disappeared.
+            self._resume_after_split = True
+            self.stop_recording(refresh_live_stats=False, finalize_snapshot=False,
+                                log_message="Recording start expired before activation.")
+            return
+        try:
+            self._publish_started(seed, stage_ptr, stage_index, run_time, generation, abandoned)
+        except Exception as exc:
+            self._log(f"Could not publish recording start: {exc}", tag="error")
+            self._start_retry_at = self._clock() + 30.0
+            self.stop_recording(refresh_live_stats=False, finalize_snapshot=False)
+            return
+        self._log(f"[*] Player stats recording started: {path.name}", tag="success")
+        self._player_stats_view().refresh_player_stats_timeline_ui()
+        self._refresh_now()
+        self._recordings_list_view()._refresh_vods_list_if_visible()
+
+    def _begin_finalization(self, options):
+        try:
+            job = self._recorder().begin_stop()
         except Exception as exc:
             self._log(f"Could not begin recording finalization: {exc}", tag="error")
             self._player_stats_view().set_recording_status_text(str(exc))
-            return
-        if job is None:
-            return
+            return False
+        self._start_job = self._start_context = None
         self._manual_stop_job = job
+        self._stop_options = options
         self._manual_stop_started_at = self._clock()
         self._manual_stop_warned = False
         self._manual_stop_transferred = False
         self._player_stats_view().refresh_player_stats_timeline_ui()
         self._poll_interactive_stop()
+        return True
 
-    def _poll_interactive_stop(self, *, schedule_next=True):
+    def _recovery_allows_start(self):
+        feed = self._active_recording_feed()
+        if feed is None or not feed.failed_states():
+            self._recovery_block_reported = False
+            return True
+        # Never accumulate successive unsaved runs. The existing failed
+        # history remains available until its verified recovery succeeds.
+        if not self._recovery_block_reported:
+            message = "Recording paused: recover the unsaved recording before starting another."
+            self._log(message, tag="warning")
+            self._player_stats_view().set_recording_status_text(message)
+            self._recovery_block_reported = True
+            self._recordings_list_view()._refresh_vods_list_if_visible()
+        return False
+
+    def _poll_interactive_stop(self, *, schedule_next=True, expected_job=None):
         job = self._manual_stop_job
-        if job is None or self._manual_stop_transferred:
+        if job is None or self._manual_stop_transferred or (expected_job is not None and expected_job is not job):
             return
         if job.done():
-            self.stop_recording(log_message="[*] Player stats recording stopped.",
-                                finalize_snapshot=False, completed_stop=job)
+            options, self._stop_options = self._stop_options or {}, None
+            self.stop_recording(finalize_snapshot=False, completed_stop=job, **options)
             self._player_stats_view().refresh_player_stats_timeline_ui()
             return
         if not self._manual_stop_warned and self._clock() - self._manual_stop_started_at >= 15.0:
@@ -311,7 +405,7 @@ class VodCapture:
             self._log("Recording finalization is still waiting for disk I/O.", tag="warning")
         if schedule_next:
             try:
-                self._finalization_scheduler(50, self._poll_interactive_stop)
+                self._finalization_scheduler(50, lambda job=job: self._poll_interactive_stop(expected_job=job))
             except Exception as exc:
                 # The regular lifecycle tick remains a completion fallback.
                 self._log(f"Could not schedule recording finalization: {exc}", tag="warning")
@@ -319,16 +413,23 @@ class VodCapture:
     def toggle_recording(self):
         if self.is_finalizing():
             return
+        if self.is_starting():
+            self.player_stats_recording_armed = False
+            self._resume_after_split = False
+            self.player_stats_auto_recording_suppressed = bool(getattr(config, "AUTO_START_RECORDING", False))
+            # Cancellation transfers the same disk owner into finalization;
+            # the outstanding start is never published to the live feed.
+            if self._begin_finalization(dict(log_message="Recording start cancelled.",
+                    refresh_live_stats=False, refresh_library=True)):
+                self._start_job = self._start_context = None
+            return
         recorder = self._recorder()
         if recorder.is_recording or self.is_recording_armed():
             self.player_stats_recording_armed = False
+            self._resume_after_split = False
             self.player_stats_recording_waiting_mode = None
             if bool(getattr(config, "AUTO_START_RECORDING", False)):
                 self.player_stats_auto_recording_suppressed = True
-            if (recorder.is_recording and self._finalization_scheduler is not None
-                    and callable(getattr(recorder, "begin_stop", None))):
-                self._begin_interactive_stop()
-                return
             self.stop_recording(log_message="[*] Player stats recording stopped.")
         else:
             self.player_stats_recording_armed = True
@@ -366,6 +467,8 @@ class VodCapture:
                     )
                     self._player_stats_view().refresh_player_stats_timeline_ui()
                     return
+                if vod_path is None:
+                    return
                 self._log(f"[*] Player stats recording started: {vod_path.name}", tag="success")
             else:
                 self.player_stats_recording_waiting_mode = runtime_state.mode.value
@@ -389,8 +492,10 @@ class VodCapture:
         stage_index: int | None = None,
         run_time_seconds: float | None = None,
     ):
-        if self.is_finalizing():
-            raise RuntimeError("Wait for the previous recording to finish.")
+        if self.is_finalizing() or self.is_starting():
+            raise RuntimeError("Wait for the previous recording operation to finish.")
+        if not self._recovery_allows_start():
+            raise RuntimeError("An unsaved recording is awaiting recovery.")
         generation = self._recording_generation()
         abandoned_restarts = self._abandoned_restart_count()
         identity = None
@@ -398,15 +503,23 @@ class VodCapture:
             identity = self._read_character_identity()
         except Exception:
             identity = None
-        if identity is None:
-            vod_path = self._recorder().start(seed=seed)
-        else:
-            character_id, character_name = identity
-            vod_path = self._recorder().start(
-                seed=seed,
-                character_id=character_id,
-                character_name=character_name,
-            )
+        recorder = self._recorder()
+        options = {"seed": seed}
+        if identity is not None:
+            options.update(character_id=identity[0], character_name=identity[1])
+        if self._finalization_scheduler is not None and callable(getattr(recorder, "begin_start", None)):
+            self._start_context = (seed, stage_ptr, stage_index, run_time_seconds, generation, abandoned_restarts)
+            self._start_job = recorder.begin_start(**options)
+            self._start_wait_since = self._clock()
+            self._start_warned = False
+            self._player_stats_view().refresh_player_stats_timeline_ui()
+            self._poll_start()
+            return None
+        vod_path = recorder.start(**options)
+        self._publish_started(seed, stage_ptr, stage_index, run_time_seconds, generation, abandoned_restarts)
+        return vod_path
+
+    def _publish_started(self, seed, stage_ptr, stage_index, run_time_seconds, generation, abandoned_restarts):
         self._reset_snapshot_buffer()
         feed = self._active_recording_feed()
         if feed is not None:
@@ -419,9 +532,10 @@ class VodCapture:
         self.player_stats_recording_seed_missing_since = None
         self.player_stats_recording_run_time_seconds = run_time_seconds
         self.player_stats_recording_waiting_mode = None
+        self._resume_after_split = False
         self.player_stats_auto_recording_suppressed = False
         self.player_stats_auto_start_detection_streak = 0
-        return vod_path
+        self._start_retry_at = 0.0
 
     def recording_is_on_current_map(self) -> bool:
         generation = self._recording_generation()
@@ -432,8 +546,15 @@ class VodCapture:
         )
 
     def begin_stop_for_shutdown(self):
+        if self._start_job is not None:
+            job = self._recorder().begin_stop_after_start()
+            self._start_job = self._start_context = None
+            self._resume_after_split = False
+            return job
         if self._manual_stop_job is not None:
             self._manual_stop_transferred = True
+            self._resume_after_split = False
+            self._stop_options = None
             return self._manual_stop_job
         recorder = self._recorder()
         if not recorder.is_recording:
@@ -453,8 +574,11 @@ class VodCapture:
         finalize_snapshot: bool = True,
         refresh_library: bool = True,
         completed_stop=None,
-    ) -> None:
+        waiting_mode=None,
+    ) -> bool:
         recorder = self._recorder()
+        if completed_stop is None and self.is_finalizing():
+            return False
         if finalize_snapshot and recorder.is_recording:
             try:
                 self._refresh_now(finalize_recording_capture=True)
@@ -462,6 +586,14 @@ class VodCapture:
                 # Stopping must remain reliable even if the process disappears
                 # before the last best-effort memory snapshot can be built.
                 pass
+        if (completed_stop is None and recorder.is_recording
+                and self._finalization_scheduler is not None
+                and callable(getattr(recorder, "begin_stop", None))):
+            self._begin_finalization(dict(log_message=log_message, log_tag=log_tag,
+                                          refresh_live_stats=refresh_live_stats,
+                                          refresh_library=refresh_library,
+                                          waiting_mode=waiting_mode))
+            return False
         stop_error = None
         stop_status = None
         try:
@@ -484,7 +616,7 @@ class VodCapture:
             # full/removed file. The logical recording still has to end, or
             # every later refresh keeps treating a broken writer as active.
             feed = self._active_recording_feed()
-            if feed is not None:
+            if feed is not None and feed.active_state is not None:
                 try:
                     history = getattr(recorder, "powerup_history", None)
                     if history is not None:
@@ -506,7 +638,7 @@ class VodCapture:
             self.player_stats_recording_stage_index = None
             self.player_stats_recording_seed_missing_since = None
             self.player_stats_recording_run_time_seconds = None
-            self.player_stats_recording_waiting_mode = None
+            self.player_stats_recording_waiting_mode = waiting_mode
             self.player_stats_auto_start_detection_streak = 0
             self._close_game_data_client()
         if stop_error is not None:
@@ -524,6 +656,7 @@ class VodCapture:
                 )
         if refresh_library:
             self._recordings_list_view()._refresh_vods_list_if_visible()
+        return stop_error is None
 
     def sync_run_state(self, context=None) -> str | None:
         """``context`` is the current ``RefreshTickContext`` when this runs from
@@ -535,9 +668,18 @@ class VodCapture:
         auto-start paths below, both of which are only ever reached from this
         method and so carry the pass down (section 12.8, 28c commit 2).
         """
+        if self.is_starting():
+            self._poll_start(schedule_next=False)
+            return None
         if self.is_finalizing():
             self._poll_interactive_stop(schedule_next=False)
             return None
+        recorder = self._recorder()
+        if recorder.is_recording and getattr(recorder, "write_failed", False) is True:
+            self.stop_recording(log_message="Recording writer failed.",
+                                refresh_live_stats=False, finalize_snapshot=False)
+            self._player_stats_view().refresh_player_stats_timeline_ui()
+            return "stopped"
         # Reuses the lifecycle state the 500 ms driver already refreshes once a
         # second, rather than issuing its own uncached get_runtime_game_state().
         # At this task's old 10 s cadence that extra heavy read was affordable;
@@ -575,6 +717,8 @@ class VodCapture:
                 if self._is_live_stats_tab_active():
                     self._player_stats_view().set_recording_status_text("Live player stats (recording)")
             if generation is not None and self.is_recording_armed() and not recorder.is_recording:
+                if self._clock() < self._start_retry_at or not self._recovery_allows_start():
+                    return None
                 current_state = self._read_recording_state(context)
                 current_seed = current_state.map_seed if current_state is not None else None
                 current_stage_ptr = (
@@ -592,6 +736,8 @@ class VodCapture:
                     stage_index=current_stage_index,
                     run_time_seconds=current_run_time_seconds,
                 )
+                if vod_path is None:
+                    return "starting"
                 self._log(
                     f"[*] Player stats recording started from waiting mode: {vod_path.name}",
                     tag="success",
@@ -618,6 +764,7 @@ class VodCapture:
                 log_message=f"[*] Player stats recording waiting: {mode_text}.",
                 log_tag="warning",
                 refresh_live_stats=False,
+                waiting_mode=runtime_state.mode.value,
             )
             if not should_remain_armed:
                 self.player_stats_recording_armed = False
@@ -694,10 +841,16 @@ class VodCapture:
 
         # The state already belongs to the new run. Capturing it before the
         # split would append the new run's first sample to the old JSONL.
-        self.stop_recording(
-            refresh_live_stats=False,
-            finalize_snapshot=False,
-        )
+        if self._finalization_scheduler is not None and callable(getattr(recorder, "begin_stop", None)):
+            # Do not keep a stale map identity across an arbitrarily slow disk
+            # operation. The next lifecycle tick re-observes the current run.
+            self._resume_after_split = True
+            self.stop_recording(refresh_live_stats=False, finalize_snapshot=False,
+                                log_message="[*] Previous recording finalized for auto-split.")
+            return "finalizing"
+        if not self.stop_recording(refresh_live_stats=False, finalize_snapshot=False):
+            self._resume_after_split = True
+            return "stopped"
         vod_path = self.start_recording(
             seed=current_seed,
             stage_ptr=current_stage_ptr,
@@ -744,10 +897,11 @@ class VodCapture:
         stage_ptr: int,
         stage_index: int | None = None,
     ) -> bool:
-        if self.is_finalizing() or self._recording_generation() is None or self._recorder().is_recording:
+        if (self.is_finalizing() or self.is_starting() or self._clock() < self._start_retry_at
+                or self._recording_generation() is None or self._recorder().is_recording):
             self.player_stats_auto_start_detection_streak = 0
             return False
-        if bool(self.player_stats_auto_recording_suppressed):
+        if bool(self.player_stats_auto_recording_suppressed) or not self._recovery_allows_start():
             self.player_stats_auto_start_detection_streak = 0
             return False
         if not bool(getattr(config, "AUTO_START_RECORDING", False)):
@@ -775,5 +929,7 @@ class VodCapture:
             stage_index=stage_index,
             run_time_seconds=run_timer_seconds,
         )
+        if vod_path is None:
+            return False
         self._log(f"[*] Player stats recording auto-started: {vod_path.name}", tag="success")
         return True

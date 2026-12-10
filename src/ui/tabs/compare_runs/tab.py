@@ -1056,6 +1056,8 @@ class CompareRunsTab:
         requests[side] = request
         self._live_requested_revision[side] = state.revision
 
+        prior_projection = prepared
+
         def load(_state, cancel_event, publish_progress):
             return prepare_loaded_recording(
                 _state.loaded_vod,
@@ -1064,6 +1066,7 @@ class CompareRunsTab:
                 revision=_state.revision,
                 cancelled=cancel_event.is_set,
                 progress=publish_progress,
+                previous=prior_projection,
             )
 
         def finish(prepared, error) -> None:
@@ -1137,6 +1140,7 @@ class CompareRunsTab:
                         series_keys=model_keys,
                         cap_keys=cap_keys,
                         revision=state.revision,
+                        previous=prior_projection,
                     ),
                     None,
                 )

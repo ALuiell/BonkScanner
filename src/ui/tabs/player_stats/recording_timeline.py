@@ -187,6 +187,7 @@ class RecordingTimelineView:
         snapshot_count = len(snapshots)
         recording_armed = self._recording_armed()
         finalizing = getattr(recorder, "is_finalizing", False) is True
+        starting = getattr(recorder, "is_starting", False) is True
         waiting_mode = self._waiting_mode()
         selected = self._normalized_selected_index(snapshot_count)
 
@@ -200,7 +201,7 @@ class RecordingTimelineView:
         # `armed` and `recording` because pressing it is what either one
         # offers -- cancel the arming, or end the recording -- but `armed`
         # carries the variant, so red never appears before a snapshot does.
-        if finalizing:
+        if finalizing or starting:
             self._record_btn.set_active("stop", variant="armed")
         elif recorder.is_recording:
             self._record_btn.set_active("stop")
@@ -225,7 +226,9 @@ class RecordingTimelineView:
         finally:
             self._syncing_slider = False
 
-        if finalizing:
+        if starting:
+            l10n.display(self._timeline_label, 'setText', l10n.tr('Starting recording...'))
+        elif finalizing:
             l10n.display(self._timeline_label, 'setText', l10n.tr('Finalizing recording?'))
         elif recorder.is_recording:
             prefix = f"Recording {recorder.elapsed_label()} | "
@@ -246,6 +249,8 @@ class RecordingTimelineView:
             last = snapshots[-1].time_label
             current = snapshots[selected].time_label if selected is not None else "--"
             l10n.display(self._slider_time_label, 'setText', l10n.tr('Timeline: {p0} - {p1} | Selected: {p2}', p0=first, p1=last, p2=current))
+        elif starting:
+            l10n.display(self._slider_time_label, 'setText', l10n.tr('Timeline: starting recording...'))
         elif finalizing:
             l10n.display(self._slider_time_label, 'setText', l10n.tr('Timeline: finalizing recording?'))
         elif recorder.is_recording:

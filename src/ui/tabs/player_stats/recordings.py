@@ -1210,6 +1210,8 @@ class RecordingsTab:
         request = (state, keys, cap_keys)
         self._live_prepare_request = request
 
+        prior_projection = prepared
+
         def load(_state, cancel_event, publish_progress):
             return prepare_loaded_recording(
                 _state.loaded_vod,
@@ -1218,6 +1220,7 @@ class RecordingsTab:
                 revision=_state.revision,
                 cancelled=cancel_event.is_set,
                 progress=publish_progress,
+                previous=prior_projection,
             )
 
         def finish(prepared, error) -> None:
@@ -1284,6 +1287,7 @@ class RecordingsTab:
                         series_keys=keys,
                         cap_keys=cap_keys,
                         revision=state.revision,
+                        previous=prior_projection,
                     ),
                     None,
                 )
@@ -1610,7 +1614,7 @@ class RecordingsTab:
                 # background-prepared projection instead of rescanning the run.
                 axis_projection = prepared.axis_projection
                 if duration != axis_projection.duration:
-                    axis_projection = build_axis_projection(vod.snapshots, common_duration=duration)
+                    axis_projection = axis_projection.with_duration(duration)
                 self._scrubber.set_projection(axis_projection)
                 self._scrubber.set_live_position(axis / max(duration, 1.0) if live_tail else None)
 

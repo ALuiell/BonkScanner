@@ -3,6 +3,9 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from dataclasses import dataclass
+from collections.abc import Sequence
+from operator import index as as_index
+from core.append_history import SnapshotHistory
 
 from core.localization_context import text as _lt, game_name as _game_name
 
@@ -36,17 +39,59 @@ class EffectAtCursor:
     end_axis: float
 
 
+class _JoinedIntervals(Sequence):
+    """A fixed number of independently appendable effect lanes."""
+    def __init__(self, parts):
+        self.parts = tuple(parts)
+
+    def __len__(self):
+        return sum(map(len, self.parts))
+
+    def __iter__(self):
+        for part in self.parts:
+            yield from part
+
+    def __getitem__(self, key):
+        if isinstance(key, slice):
+            return tuple(self[i] for i in range(*key.indices(len(self))))
+        i = as_index(key)
+        if i < 0:
+            i += len(self)
+        if i < 0:
+            raise IndexError(key)
+        for part in self.parts:
+            if i < len(part):
+                return part[i]
+            i -= len(part)
+        raise IndexError(key)
+
+    def __eq__(self, other):
+        if self is other:
+            return True
+        if not isinstance(other, Sequence):
+            return NotImplemented
+        return len(self) == len(other) and all(a == b for a, b in zip(self, other))
+
+
+def _history(previous, attr):
+    return getattr(previous, attr) if previous is not None else SnapshotHistory()
+
+
 class PowerupProjection:
     def __init__(self, history: PowerupHistory | None = None, *, previous=None):
         self.history = history
         self.observations = history.observations if history is not None else ()
-        if (previous is not None and (not previous.observations
-                or len(self.observations) < len(previous.observations)
-                or self.observations[:len(previous.observations)] != previous.observations)):
-            previous = None
+        if previous is not None:
+            if isinstance(self.observations, SnapshotHistory) and isinstance(previous.observations, SnapshotHistory):
+                shared = self.observations.extends(previous.observations)
+            else:
+                shared = (len(self.observations) >= len(previous.observations)
+                          and self.observations[:len(previous.observations)] == previous.observations)
+            if not shared:
+                previous = None
         offset = len(previous.observations) if previous is not None else 0
-        self.capture_times = ((previous.capture_times if previous is not None else ())
-                              + tuple(o.captured_at for o in self.observations[offset:]))
+        self.capture_times = _history(previous, "capture_times").extend(
+            o.captured_at for o in self.observations[offset:])
         spans = []
         coverage = []
         tail = self.observations[max(0, offset - 1):]
@@ -86,41 +131,45 @@ class PowerupProjection:
                         mix(prior.captured_at, current.captured_at, high),
                         mix(prior.axis_time, current.axis_time, low),
                         mix(prior.axis_time, current.axis_time, high), end - start))
-        merged_coverage = list(previous.coverage) if previous is not None else []
+        merged_coverage = _history(previous, "coverage")
         for start, end in coverage:
             if merged_coverage and abs(merged_coverage[-1][1] - start) < 1e-6:
-                start = merged_coverage.pop()[0]
-            merged_coverage.append((start, end))
-        self.coverage = tuple(merged_coverage)
-        self.spans = (previous.spans if previous is not None else ()) + tuple(spans)
+                merged_coverage = merged_coverage.replace_last((merged_coverage[-1][0], end))
+            else:
+                merged_coverage = merged_coverage.append((start, end))
+        self.coverage = merged_coverage
+        self.spans = _history(previous, "spans").extend(spans)
         self._effects = {}
         for effect_id, *_ in POWERUPS:
             added_parts = tuple(s for s in spans if s.effect_id == effect_id)
             old_parts, old_starts, old_prefix = (previous._effects[effect_id] if previous is not None
-                                                else ((), (), (0.0,)))
-            parts = old_parts + added_parts
+                                                else (SnapshotHistory(), SnapshotHistory(),
+                                                      SnapshotHistory().append(0.0)))
+            parts = old_parts.extend(added_parts)
             prefix = []
             total = old_prefix[-1]
             for span in added_parts:
                 total += span.seconds
                 prefix.append(total)
-            self._effects[effect_id] = (parts, old_starts + tuple(s.start_capture for s in added_parts),
-                                       old_prefix + tuple(prefix))
+            self._effects[effect_id] = (parts, old_starts.extend(s.start_capture for s in added_parts),
+                                       old_prefix.extend(prefix))
         # Merge touching pieces for paint geometry/tooltips, retaining gaps.
-        merged = []
+        self._intervals_by_effect = {}
         for effect_id, *_ in POWERUPS:
-            effect_parts = [s for s in previous.intervals if s.effect_id == effect_id] if previous is not None else []
+            effect_parts = (previous._intervals_by_effect[effect_id] if previous is not None else SnapshotHistory())
             for span in (s for s in spans if s.effect_id == effect_id):
                 if (effect_parts and abs(effect_parts[-1].end_capture - span.start_capture) < 1e-6):
-                    old = effect_parts.pop()
+                    old = effect_parts[-1]
                     span = EffectSpan(effect_id, old.start_capture, span.end_capture,
                                       old.start_axis, span.end_axis, old.seconds + span.seconds)
-                effect_parts.append(span)
-            merged.extend(effect_parts)
-        self.intervals = tuple(merged)
+                    effect_parts = effect_parts.replace_last(span)
+                else:
+                    effect_parts = effect_parts.append(span)
+            self._intervals_by_effect[effect_id] = effect_parts
+        self.intervals = _JoinedIntervals(self._intervals_by_effect.values())
         added_valid = tuple(o for o in self.observations[offset:] if o.valid)
-        self._valid_observations = ((previous._valid_observations if previous is not None else ()) + added_valid)
-        self._my_times = (previous._my_times if previous is not None else ()) + tuple(o.my_time for o in added_valid)
+        self._valid_observations = _history(previous, "_valid_observations").extend(added_valid)
+        self._my_times = _history(previous, "_my_times").extend(o.my_time for o in added_valid)
         self._prepare_pickups(offset, previous)
 
     def _prepare_pickups(self, offset, previous):
@@ -184,12 +233,12 @@ class PowerupProjection:
         self._pickup_signatures = signatures
         self._pickup_last_valid = last_valid
         self._pickup_times = {
-            effect_id: (previous._pickup_times[effect_id] if previous is not None else ()) + tuple(times)
+            effect_id: (previous._pickup_times[effect_id] if previous is not None else SnapshotHistory()).extend(times)
             for effect_id, times in added.items()
         }
         self._clock_pending = tuple(pending)
-        self._clock_unknown = (previous._clock_unknown if previous is not None else ()) + tuple(unknown)
-        self._warudo_times = (previous._warudo_times if previous is not None else ()) + tuple(warudo)
+        self._clock_unknown = _history(previous, "_clock_unknown").extend(unknown)
+        self._warudo_times = _history(previous, "_warudo_times").extend(warudo)
 
     @staticmethod
     def _has_pickup_sources(observation):
@@ -246,7 +295,7 @@ class PowerupProjection:
 
     @property
     def latest_axis(self):
-        return next((o.axis_time for o in reversed(self.observations) if o.valid), 0.0)
+        return self._valid_observations[-1].axis_time if self._valid_observations else 0.0
 
     def _cumulative(self, effect_id, capture):
         parts, starts, prefix = self._effects[effect_id]
@@ -294,10 +343,12 @@ class PowerupProjection:
             if effect.added <= my_time < effect.expires:
                 end = axis_time + effect.expires - my_time
                 start = self._axis_at_my_time(effect.added, at)
-                for span in self.intervals:
-                    if span.effect_id == effect.effect_id and span.start_capture <= capture <= span.end_capture:
+                spans = self._intervals_by_effect.get(effect.effect_id, ())
+                position = bisect_right(spans, capture, key=lambda span: span.start_capture) - 1
+                if position >= 0:
+                    span = spans[position]
+                    if span.start_capture <= capture <= span.end_capture:
                         start = min(start, span.start_axis)
-                        break
                 result.append(EffectAtCursor(effect.effect_id, max(0.0, start), max(start, end)))
         return tuple(result)
 

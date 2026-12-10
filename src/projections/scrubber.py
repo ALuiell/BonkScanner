@@ -28,6 +28,8 @@ and a scrub drag repaints at pointer rate; recomputing 30 stat series inside
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from collections.abc import Sequence
+from math import isfinite
 
 from core.item_metadata import ITEM_RARITY_BY_NAME, normalize_item_name_for_rarity
 from core.run_summary import item_counts, stage_number_sequence
@@ -148,11 +150,12 @@ class Series:
     key: str
     label: str
     color: str
-    values: tuple[float | None, ...]
+    values: Sequence[float | None]
     #: What the curve is scaled against. Equals this series' own maximum unless
     #: it shares an axis group.
     scale: float
     available: bool
+    finite_max: float | None = field(default=None, compare=False)
 
     def normalised(self, index: int) -> float | None:
         """``0.0..1.0``, or ``None`` where this snapshot has no reading."""
@@ -170,14 +173,14 @@ class ScrubberModel:
 
     count: int
     stages: tuple[StageBand, ...] = ()
-    markers: tuple[Marker, ...] = ()
+    markers: Sequence[Marker] = ()
     _series: dict[str, Series] = field(default_factory=dict)
-    _caps: dict[str, tuple[CapStep, ...]] = field(default_factory=dict)
+    _caps: dict[str, Sequence[CapStep]] = field(default_factory=dict)
 
     def series(self, key: str) -> Series | None:
         return self._series.get(key)
 
-    def caps(self, key: str) -> tuple[CapStep, ...]:
+    def caps(self, key: str) -> Sequence[CapStep]:
         return self._caps.get(key, ())
 
     def cap_at(self, key: str, index: int) -> float | None:
@@ -273,6 +276,7 @@ def build_series(snapshots, keys, *, checkpoint=None) -> dict[str, Series]:
             values=values,
             scale=scale,
             available=any(value is not None for value in values) and scale > 0.0,
+            finite_max=max((value for value in values if value is not None and isfinite(value) and value >= 0.0), default=0.0),
         )
     return built
 
