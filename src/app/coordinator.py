@@ -181,8 +181,8 @@ class AppCoordinator:
         would go stale the first time the user restarted the server.
         """
         previous = self.overlay_server
-        if previous is not None:
-            previous.stop()
+        if previous is not None and previous.stop() is False:
+            raise RuntimeError("Previous OBS overlay server has not stopped cleanly.")
         self.overlay_server = LocalOverlayServer(
             host=host,
             port=port,

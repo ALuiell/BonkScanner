@@ -1003,7 +1003,8 @@ class Overlay:
 
     def stop_overlay_server(self) -> None:
         try:
-            self.overlay_server.stop()
+            if self.overlay_server.stop() is False:
+                self._log(f"[-] Could not stop OBS overlay server cleanly: {self.overlay_server.last_error}", tag="error")
         except Exception as exc:
             self._log(f"[-] Could not stop OBS overlay server cleanly: {exc}", tag="error")
         finally:

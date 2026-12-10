@@ -130,6 +130,12 @@ class SnapshotTimeIndexTests(unittest.TestCase):
         self.assertEqual(1, SnapshotTimeIndex.build(snapshots).nearest(9.2))
         self._assert_parity(snapshots, [8.0, 9.0, 9.2])
 
+    def test_large_duplicate_group_keeps_earliest_snapshot(self):
+        snapshots = (snapshot("a", 1.0),) + (snapshot("b", 9.0),) * 10000
+        index = SnapshotTimeIndex.build(snapshots)
+        self.assertEqual(index.nearest(9.2), 1)
+        self.assertEqual(index.nearest(5.0), 0)
+
     def test_untimed_snapshots_use_the_shared_projection_fallback(self) -> None:
         snapshots = (
             SimpleNamespace(game_time_seconds=None, elapsed_seconds=None),

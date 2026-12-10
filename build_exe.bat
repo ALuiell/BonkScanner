@@ -11,7 +11,6 @@ if errorlevel 1 (
 
 set "VENV_DIR=.venv"
 set "PYTHON_EXE=%VENV_DIR%\Scripts\python.exe"
-set "PYINSTALLER_VERSION=6.22.3"
 
 if not exist "%PYTHON_EXE%" (
     echo [ERROR] Virtual environment was not found.
@@ -21,28 +20,16 @@ if not exist "%PYTHON_EXE%" (
     exit /b 1
 )
 
-if exist "docs\.git" (
-    echo [SYNC] Updating packaged help from the documentation repository...
-    "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "scripts\sync_help.ps1"
-    if errorlevel 1 (
-        echo [ERROR] Failed to synchronize in-app help.
-        pause
-        popd
-        exit /b 1
-    )
-)
-
-
-"%PYTHON_EXE%" -c "import sys; from importlib.metadata import version; sys.exit(version('pyinstaller') != sys.argv[1])" "%PYINSTALLER_VERSION%" >nul 2>nul
+REM Help files are part of the pinned source tree. Run scripts\sync_help.ps1
+REM explicitly before committing a help update, not as an implicit build step.
+"%PYTHON_EXE%" -B "scripts\build_manifest.py" prepare
 if errorlevel 1 (
-    echo [SETUP] Installing PyInstaller %PYINSTALLER_VERSION%...
-    "%PYTHON_EXE%" -m pip install "pyinstaller==%PYINSTALLER_VERSION%"
-    if errorlevel 1 (
-        echo [ERROR] Failed to install PyInstaller %PYINSTALLER_VERSION%.
-        pause
-        popd
-        exit /b 1
-    )
+    echo [ERROR] Build environment or source inputs failed verification.
+    echo Install the locked build dependencies explicitly:
+    echo "%PYTHON_EXE%" -m pip install -r scripts\requirements-build.lock.txt
+    pause
+    popd
+    exit /b 1
 )
 
 REM Assets go in by DIRECTORY, not one --add-data per file. The old list named
@@ -60,6 +47,7 @@ REM BonkScanner.spec is this script's OUTPUT, not its input. Every run
 REM regenerates it from these flags, which is why it is gitignored and why
 REM editing it by hand never survives.
 REM Restrict the build DLL search path to the venv and Windows.
+set "BUILD_ORIGINAL_PATH=%PATH%"
 set "PATH=%~dp0%VENV_DIR%\Scripts;%SystemRoot%\System32;%SystemRoot%;%SystemRoot%\System32\Wbem"
 echo [BUILD] Building executable...
 "%PYTHON_EXE%" -m PyInstaller --clean --noupx --noconfirm --noconsole --onefile --paths="src" --additional-hooks-dir="scripts\pyinstaller_hooks" --icon="src\media\bonkscanner_icon.ico" --name "BonkScanner" --hidden-import unicodedata --hidden-import win32cred --hidden-import win32timezone --hidden-import keyring --add-data "src\media;media" src\main.py
@@ -71,7 +59,16 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo [DONE] Executable built successfully! You can find it in the "dist" folder.
+set "PATH=%BUILD_ORIGINAL_PATH%"
+"%PYTHON_EXE%" -B "scripts\build_manifest.py" finalize
+if errorlevel 1 (
+    echo [ERROR] Build receipt failed. Do not publish this executable.
+    pause
+    popd
+    exit /b 1
+)
+
+echo [DONE] Executable built successfully! See dist\BonkScanner.build.json for the build receipt.
 pause
 popd
 endlocal

@@ -5,6 +5,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import threading
+import logging
 from typing import Any, Callable
 
 
@@ -136,8 +137,8 @@ class LatestWinsLoader:
 
         try:
             self._schedule(deliver)
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Recording completion delivery failed: %s", type(exc).__name__)
         if next_request is not None:
             self._launch(next_request)
 
@@ -157,5 +158,5 @@ class LatestWinsLoader:
 
         try:
             self._schedule(deliver)
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Recording progress delivery failed: %s", type(exc).__name__)

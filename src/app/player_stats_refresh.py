@@ -67,7 +67,7 @@ shadows it, and the ``except`` clauses depend on that.
 """
 from __future__ import annotations
 
-from concurrent.futures import Future
+from concurrent.futures import Future, InvalidStateError
 from dataclasses import replace
 import time
 from typing import Any, Callable
@@ -170,6 +170,12 @@ class PlayerStatsRefresh:
 
     def stop_sampling(self):
         self._sampling_stopped = True
+        pending, self._pending_sample = self._pending_sample, None
+        if pending is not None:
+            try:
+                pending.set_result(False)
+            except InvalidStateError:
+                pass  # The worker already completed this exact request.
         if self._sampler is not None:
             return self._sampler.begin_close()
         return None
@@ -185,36 +191,54 @@ class PlayerStatsRefresh:
         )
 
     def _request_sample(self, status_text, context):
-        if self._pending_sample is not None:
+        if self._pending_sample is not None and not self._pending_sample.done():
             return self._pending_sample
         identity = self._sample_identity(context)
         active_run = identity[0] in (RuntimeGameMode.IN_GAME, RuntimeGameMode.PAUSED_IN_GAME)
         request = self._sampler.submit(self._memory_service().optional_full_stats_requested(), active_run)
         applied = self._pending_sample = Future()
 
+        def settle(value=False, *, error=None):
+            try:
+                if error is None:
+                    applied.set_result(value)
+                else:
+                    applied.set_exception(error)
+            except InvalidStateError:
+                pass  # Another terminal path won (including shutdown).
+
         def deliver(job):
+            if applied.done():
+                return
             def apply():
-                self._pending_sample = None
+                if applied.done() or self._pending_sample is not applied:
+                    return
                 try:
                     if self._sampling_stopped or self._shutdown_requested() or self._sample_identity() != identity:
-                        applied.set_result(False)
+                        settle(False)
                         return
                     try:
                         sample, activity = job.result()
                     except Exception:
                         self._mark_unavailable()
-                        applied.set_result(False)
+                        settle(False)
                         return
                     if identity[1] and sample.stage_ptr and sample.stage_ptr != identity[1]:
-                        applied.set_result(False)
+                        settle(False)
                         return
                     self._memory_service().accept_sample_match(sample)
-                    applied.set_result(self._apply_sample(sample, status_text, activity=activity))
+                    settle(self._apply_sample(sample, status_text, activity=activity))
                 except Exception as exc:
-                    applied.set_exception(exc)
+                    settle(error=exc)
+                finally:
+                    if self._pending_sample is applied:
+                        self._pending_sample = None
 
-            if self._post_sample(apply) is False:
-                applied.set_result(False)
+            try:
+                if self._post_sample(apply) is False:
+                    settle(False)
+            except Exception as exc:
+                settle(error=exc)
 
         request.add_done_callback(deliver)
         return applied

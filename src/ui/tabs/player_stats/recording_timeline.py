@@ -186,6 +186,7 @@ class RecordingTimelineView:
         snapshots = self._snapshots()
         snapshot_count = len(snapshots)
         recording_armed = self._recording_armed()
+        finalizing = getattr(recorder, "is_finalizing", False) is True
         waiting_mode = self._waiting_mode()
         selected = self._normalized_selected_index(snapshot_count)
 
@@ -199,7 +200,9 @@ class RecordingTimelineView:
         # `armed` and `recording` because pressing it is what either one
         # offers -- cancel the arming, or end the recording -- but `armed`
         # carries the variant, so red never appears before a snapshot does.
-        if recorder.is_recording:
+        if finalizing:
+            self._record_btn.set_active("stop", variant="armed")
+        elif recorder.is_recording:
             self._record_btn.set_active("stop")
         elif recording_armed:
             self._record_btn.set_active("stop", variant="armed")
@@ -222,7 +225,9 @@ class RecordingTimelineView:
         finally:
             self._syncing_slider = False
 
-        if recorder.is_recording:
+        if finalizing:
+            l10n.display(self._timeline_label, 'setText', l10n.tr('Finalizing recording?'))
+        elif recorder.is_recording:
             prefix = f"Recording {recorder.elapsed_label()} | "
             if snapshot_count:
                 mode = snapshots[selected].time_label if selected is not None else "--"
@@ -241,6 +246,8 @@ class RecordingTimelineView:
             last = snapshots[-1].time_label
             current = snapshots[selected].time_label if selected is not None else "--"
             l10n.display(self._slider_time_label, 'setText', l10n.tr('Timeline: {p0} - {p1} | Selected: {p2}', p0=first, p1=last, p2=current))
+        elif finalizing:
+            l10n.display(self._slider_time_label, 'setText', l10n.tr('Timeline: finalizing recording?'))
         elif recorder.is_recording:
             l10n.display(self._slider_time_label, 'setText', l10n.tr('Timeline: recording {p0} | waiting for first snapshot', p0=recorder.elapsed_label()))
         elif recording_armed:

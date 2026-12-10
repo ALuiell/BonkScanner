@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from concurrent.futures import Future
+
 import src  # noqa: F401  -- puts `src/` on sys.path regardless of collection order
 
 import unittest
@@ -8,6 +10,53 @@ from app.refresh_coordinator import RefreshCoordinator, RefreshTask, RefreshTick
 
 
 class RefreshCoordinatorTests(unittest.TestCase):
+    def test_pending_timeout_is_reported_once_without_overlap_and_can_recover(self):
+        now = [0.0]
+        job = Future()
+        calls = []
+        events = []
+        coordinator = RefreshCoordinator(clock=lambda: now[0], health_event=events.append)
+        coordinator.register(RefreshTask("slow", 100_000, lambda: True,
+                                         lambda _: calls.append("slow") or job, pending_timeout_ms=1000))
+        coordinator.register(RefreshTask("peer", 1, lambda: True, lambda _: calls.append("peer")))
+        coordinator.tick()
+        now[0] = 2.0
+        coordinator.tick()
+        now[0] = 3.0
+        coordinator.tick()
+        diagnostics = coordinator.diagnostics()[0]
+        self.assertEqual(calls.count("slow"), 1)
+        self.assertEqual(calls.count("peer"), 3)
+        self.assertEqual(diagnostics.failure_count, 1)
+        self.assertIn("TimeoutError", diagnostics.last_error)
+        self.assertEqual(diagnostics.pending_age_ms, 3000)
+        job.set_result(True)
+        now[0] = 4.0
+        coordinator.tick()
+        diagnostics = coordinator.diagnostics()[0]
+        self.assertIsNone(diagnostics.last_error)
+        self.assertIsNone(diagnostics.pending_age_ms)
+        self.assertEqual(diagnostics.last_duration_ms, 3000)
+        self.assertEqual([e.state for e in events], ["failure", "recovery"])
+
+    def test_future_duration_excludes_previous_task_and_poll_delay(self):
+        now = [0.0]
+        job = Future()
+        coordinator = RefreshCoordinator(clock=lambda: now[0], health_event=lambda _: None)
+        def first(_):
+            now[0] = 2.0
+            return True
+        coordinator.register(RefreshTask("first", 100_000, lambda: True, first))
+        coordinator.register(RefreshTask("second", 100_000, lambda: True, lambda _: job))
+        coordinator.tick()
+        now[0] = 2.01
+        job.set_result(True)
+        now[0] = 3.0
+        coordinator.tick()
+        diagnostics = coordinator.diagnostics()[1]
+        self.assertEqual(diagnostics.last_started_at, 2.0)
+        self.assertAlmostEqual(diagnostics.last_duration_ms, 10.0)
+
     def test_dependencies_override_phase_and_preserve_stable_registration_order(self) -> None:
         calls = []
         coordinator = RefreshCoordinator(clock=lambda: 10.0)

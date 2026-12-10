@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import time
 from contextlib import contextmanager
+from math import ceil
 from typing import Callable
 import weakref
 
@@ -78,7 +79,7 @@ def qt_schedule(
         # fire and the trailing frame would be lost.
         callback()
         return
-    delay = max(int(delay_ms), 0)
+    delay = max(ceil(delay_ms), 0)
     if context is None:
         QTimer.singleShot(delay, callback)
     else:
@@ -120,6 +121,7 @@ class UiUpdateThrottle:
         self._last_run: float | None = None
         self._pending: Callable[[], None] | None = None
         self._timer_armed = False
+        self._timer_generation = 0
 
     @property
     def has_pending(self) -> bool:
@@ -134,7 +136,7 @@ class UiUpdateThrottle:
         """
         now = self._clock()
         if self._last_run is None or (now - self._last_run) >= self._interval:
-            self._pending = None
+            self.cancel()
             self._run(callback)
             return True
 
@@ -142,12 +144,15 @@ class UiUpdateThrottle:
         if not self._timer_armed:
             self._timer_armed = True
             remaining = self._interval - (now - self._last_run)
-            self._schedule(max(remaining * 1000.0, 1.0), self._on_timeout)
+            self._timer_generation += 1
+            generation = self._timer_generation
+            self._schedule(max(remaining * 1000.0, 1.0), lambda: self._on_timeout(generation))
         return False
 
     def flush(self) -> bool:
         """Run any queued callback immediately. Returns whether one ran."""
-        pending, self._pending = self._pending, None
+        pending = self._pending
+        self.cancel()
         if pending is None:
             return False
         self._run(pending)
@@ -160,14 +165,16 @@ class UiUpdateThrottle:
         recording loaded, the selection cleared -- rather than merely stale.
         """
         self._pending = None
+        self._timer_armed = False
+        self._timer_generation += 1
 
     def _on_qt_context_destroyed(self, *_args) -> None:
         """Release callbacks that may still hold the deleted widget wrapper."""
-        self._pending = None
-        self._timer_armed = False
+        self.cancel()
 
-    def _on_timeout(self) -> None:
-        self._timer_armed = False
+    def _on_timeout(self, generation: int) -> None:
+        if generation != self._timer_generation:
+            return
         self.flush()
 
     def _run(self, callback: Callable[[], None]) -> None:

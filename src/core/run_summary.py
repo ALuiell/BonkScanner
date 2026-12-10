@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from itertools import islice
+from core.cooperative import checked_iter
+
 import html
 from functools import lru_cache
 
@@ -176,7 +179,7 @@ def format_stage_item_rarity_summary(rarity_totals: dict[str, int]) -> str:
     return " ".join(parts) if parts else '<span style="color:#98A7BA;">--</span>'
 
 
-def stage_number_sequence(snapshots) -> tuple[int, ...]:
+def stage_number_sequence(snapshots, *, checkpoint=None) -> tuple[int, ...]:
     """The human stage number in force at each snapshot, 1-4.
 
     The raw ``stage_index`` is **not** this number. It stays at 2 through the
@@ -189,13 +192,14 @@ def stage_number_sequence(snapshots) -> tuple[int, ...]:
     there is one answer to "which stage is this snapshot in" rather than two
     that agree until they do not.
     """
-    snapshots = tuple(snapshots or ())
+    if not isinstance(snapshots, tuple):
+        snapshots = tuple(checked_iter(snapshots or (), checkpoint))
     if not snapshots:
         return ()
     current_stage_index = resolve_initial_stage_index(snapshots[0])
     numbers = [current_stage_index]
     previous_snapshot = snapshots[0]
-    for snapshot in snapshots[1:]:
+    for snapshot in checked_iter(islice(snapshots, 1, None), checkpoint):
         next_stage_index = resolve_next_stage_index(
             current_stage_index,
             previous_snapshot,
@@ -207,7 +211,7 @@ def stage_number_sequence(snapshots) -> tuple[int, ...]:
     return tuple(numbers)
 
 
-def build_stage_summary(snapshots, *, stage_numbers: tuple[int, ...] | None = None) -> list[dict[str, str]]:
+def build_stage_summary(snapshots, *, stage_numbers: tuple[int, ...] | None = None, checkpoint=None) -> list[dict[str, str]]:
     """Summarize snapshots, using observed stage numbers when supplied by the live tracker."""
     rows = default_stage_summary_rows()
     if not snapshots:
@@ -220,7 +224,7 @@ def build_stage_summary(snapshots, *, stage_numbers: tuple[int, ...] | None = No
     stage_kill_baselines: dict[int, int] = {1: 0}
     last_known_mob_kills: int | None = None
     if stage_numbers is None:
-        stage_numbers = stage_number_sequence(snapshots)
+        stage_numbers = stage_number_sequence(snapshots, checkpoint=checkpoint)
     initial_stage_index = stage_numbers[0]
     current_stage_index = initial_stage_index
     # A late attach on the first map has no earlier inventory baseline.  Since
@@ -231,7 +235,7 @@ def build_stage_summary(snapshots, *, stage_numbers: tuple[int, ...] | None = No
     )
     item_gain_tracker = None
     previous_snapshot = None
-    for position, snapshot in enumerate(snapshots):
+    for position, snapshot in enumerate(checked_iter(snapshots, checkpoint)):
         snapshot_mob_kills = getattr(snapshot, "mob_kills", None)
         items_available = bool(getattr(snapshot, "items_available", True))
         if item_gain_tracker is None and items_available:
@@ -308,7 +312,7 @@ def build_stage_summary(snapshots, *, stage_numbers: tuple[int, ...] | None = No
         kills_text = "--"
         kill_snapshots = [
             candidate
-            for candidate in bucket
+            for candidate in checked_iter(bucket, checkpoint)
             if getattr(candidate, "mob_kills", None) is not None
         ]
         if kill_snapshots:

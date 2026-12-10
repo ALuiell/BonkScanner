@@ -68,6 +68,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import threading
+import time
 from weakref import WeakValueDictionary
 
 from infra import vod_storage
@@ -242,6 +243,8 @@ class VodLibrary:
         self._settings = settings or ConfigRecordingSettings()
         if load_cached is None:
             load_cached = lambda: _load_cached_vods(self._settings)
+        self._recover_failed_on_refresh = refresh_index is None
+        self._last_recovery_attempts = {}
         if refresh_index is None:
             refresh_index = lambda: _refresh_vod_metadata_index(self._settings)
         self._index = tuple(load_cached())
@@ -273,33 +276,37 @@ class VodLibrary:
     def index(self) -> tuple:
         """The cached metadata, newest known state. Never ``None``."""
         state = self._active_state
-        if state is None or state.status == DISCARDED:
+        failed = self._active_feed.failed_states() if self._active_feed is not None else ()
+        states = {entry.path: entry for entry in failed}
+        if state is not None and state.status not in {DISCARDED, FINALIZE_FAILED}:
+            states[state.path] = state
+        if not states:
             return self._index
-        result = list(self._index)
-        for index, metadata in enumerate(result):
-            if Path(metadata.path).resolve() == state.path:
-                result[index] = state.metadata
-                return tuple(result)
-        return (state.metadata, *result)
+        result = []
+        for metadata in self._index:
+            current = states.pop(Path(metadata.path).resolve(), None)
+            result.append(current.metadata if current is not None else metadata)
+        return (*[entry.metadata for entry in states.values()], *result)
 
     @property
     def active_state(self) -> ActiveRecordingState | None:
         return self._active_state
 
     def state_for(self, path) -> ActiveRecordingState | None:
+        key = Path(path).resolve()
+        if self._active_feed is not None:
+            failed = self._active_feed.state_for(key)
+            if failed is not None and failed.status == FINALIZE_FAILED:
+                return failed
         state = self._active_state
-        if state is not None and state.path == Path(path).resolve():
+        if state is not None and state.path == key and state.status != FINALIZE_FAILED:
             return state
         return None
 
     def is_active_path(self, path) -> bool:
         """Whether storage mutations must be blocked for this in-memory path."""
-        state = self._active_state
-        return bool(
-            state is not None
-            and state.status in {RECORDING, FINALIZE_FAILED}
-            and state.path == Path(path).resolve()
-        )
+        state = self.state_for(path)
+        return bool(state is not None and state.status in {RECORDING, FINALIZE_FAILED})
 
     def is_live_path(self, path) -> bool:
         state = self._active_state
@@ -382,6 +389,22 @@ class VodLibrary:
         generation = self._refresh_generation
 
         def work() -> None:
+            if self._recover_failed_on_refresh and self._active_feed is not None:
+                from infra.crash_journal import log_runtime_event
+                for failed in self._active_feed.failed_states():
+                    if self._disposed:
+                        break
+                    now = time.monotonic()
+                    last = self._last_recovery_attempts.get(failed.path)
+                    if last is not None and now - last < 30:
+                        continue
+                    self._last_recovery_attempts[failed.path] = now
+                    try:
+                        self._active_feed.recover_failed(failed.path)
+                    except Exception as exc:
+                        log_runtime_event("recording.recovery_failed", error=type(exc).__name__)
+                    else:
+                        self._last_recovery_attempts.pop(failed.path, None)
             try:
                 vods = self._refresh_index()
                 error = None
@@ -400,6 +423,11 @@ class VodLibrary:
                     before = self.index
                     self._index = tuple(vods)
                     state = self._active_state
+                    if (state is not None and state.status == FINALIZE_FAILED
+                            and self._active_feed is not None
+                            and self._active_feed.state_for(state.path) is None):
+                        self._active_state = None
+                        state = None
                     if state is not None and state.status == FINALIZED:
                         if any(
                             Path(vod.path).resolve() == state.path
@@ -517,5 +545,5 @@ class VodLibrary:
                     callback_error = callback_error or exc
             if callback_error is not None:
                 self._notify_failed(callback_error)
-        if state.status in {FINALIZED, DISCARDED}:
+        if state.status in {FINALIZED, DISCARDED, FINALIZE_FAILED}:
             self.ensure_refresh()

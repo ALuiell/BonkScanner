@@ -64,7 +64,7 @@ from PySide6.QtWidgets import (
 from core.template_colors import template_color_hex_or_none
 from ui.throttle import UiUpdateThrottle
 
-#: At this many records, the next unique line starts a fresh history.
+#: Keep the newest records in a bounded rolling history.
 LOG_BUFFER_LIMIT = 2000
 RENDER_BATCH_SIZE = 32
 
@@ -249,6 +249,7 @@ class LogView(QWidget):
         self._document = QTextEdit()
         self._document.setObjectName("logView")
         self._document.setReadOnly(True)
+        self._document.document().setMaximumBlockCount(LOG_BUFFER_LIMIT)
         self._document.setLineWrapMode(QTextEdit.WidgetWidth)
         layout.addWidget(self._document, 1)
 
@@ -344,14 +345,7 @@ class LogView(QWidget):
             self._request_render()
             return
 
-        if len(self._records) == LOG_BUFFER_LIMIT:
-            # A full render joins lines with ``<br>``, so Qt may store the
-            # entire visible history as one QTextBlock. Removing its first
-            # block would therefore erase the document while leaving the old
-            # records available to reappear on the next render. At the limit,
-            # deliberately begin a new history instead.
-            self._records.clear()
-            self._document.clear()
+        overflow = len(self._records) == LOG_BUFFER_LIMIT
         self._records.append(record)
         if self._search_timer.isActive():
             # The pending search render will include this line, even when the
@@ -360,7 +354,7 @@ class LogView(QWidget):
         if self._render_queue is not None:
             self._request_render()
             return
-        if self._is_filtered():
+        if self._is_filtered() or (overflow and self._document.document().blockCount() != LOG_BUFFER_LIMIT):
             self._request_render()
             return
         self._append_line(record)
@@ -481,9 +475,10 @@ class LogView(QWidget):
         if batch:
             cursor = QTextCursor(self._document.document())
             cursor.movePosition(QTextCursor.End)
-            if not self._document.document().isEmpty():
-                cursor.insertBlock()
-            cursor.insertHtml('<br>'.join(render_record_html(record) for record in batch))
+            for record in batch:
+                if not self._document.document().isEmpty():
+                    cursor.insertBlock()
+                cursor.insertHtml(render_record_html(record))
             self._batch_timer.start(0)
             return
         position = self._render_position
@@ -499,7 +494,8 @@ class LogView(QWidget):
         if not visible:
             l10n.display(self._document, 'setHtml', self._empty_html())
         else:
-            l10n.display(self._document, 'setHtml', '<br>'.join((render_record_html(record) for record in visible)))
+            l10n.display(self._document, 'setHtml', ''.join(
+                '<p style="margin:0px">' + render_record_html(record) + '</p>' for record in visible))
             self._scroll_to_end()
         self._restore_manual_position(manual_position)
         l10n.display(self._footer, 'setText', self._footer_text(len(visible)))

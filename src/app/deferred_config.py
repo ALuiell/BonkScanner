@@ -15,8 +15,10 @@ from infra.crash_journal import log_runtime_event
 
 
 class DeferredConfigSaves:
-    def __init__(self, delay=0.3):
-        self._delay = delay
+    def __init__(self, delay=0.3, *, max_age=None):
+        self._delay = max(0.0, float(delay))
+        self._max_age = max(self._delay, 2.0) if max_age is None else max(0.0, float(max_age))
+        self._batch_deadline = None
         self._condition = threading.Condition()
         self._pending = {}
         self._thread = None
@@ -31,8 +33,11 @@ class DeferredConfigSaves:
         with self._condition:
             if self._closing:
                 raise RuntimeError("Configuration saving is shutting down")
+            now = time.monotonic()
+            if not self._pending:
+                self._batch_deadline = now + self._max_age
             self._pending[path[0]] = (value, on_error)
-            self._due = time.monotonic() + self._delay
+            self._due = min(now + self._delay, self._batch_deadline)
             if self._thread is None:
                 self._thread = threading.Thread(target=self._run, name="ConfigSaveWorker", daemon=True)
                 self._thread.start()
@@ -67,6 +72,7 @@ class DeferredConfigSaves:
                     self._condition.wait(delay)
                     continue
                 pending, self._pending = self._pending, {}
+                self._batch_deadline = None
             try:
                 with config.config_lock:
                     repository = config._repository
@@ -97,8 +103,8 @@ class DeferredConfigSaves:
                     if on_error is not None:
                         try:
                             on_error(error)
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            log_runtime_event("configuration.deferred_save_notification_failed", error=type(exc).__name__)
 
 
 _saves = DeferredConfigSaves()

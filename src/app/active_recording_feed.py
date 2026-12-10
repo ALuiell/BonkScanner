@@ -10,7 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from pathlib import Path
 import threading
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
+from app.snapshot_history import SnapshotHistory
 
 from infra.vod_storage import LoadedVod, VodMetadata, VodSnapshot
 from core.powerup_history import PowerupHistory
@@ -26,7 +27,7 @@ FINALIZE_FAILED = "finalize_failed"
 class ActiveRecordingState:
     path: Path
     metadata: VodMetadata
-    snapshots: tuple[VodSnapshot, ...]
+    snapshots: Sequence[VodSnapshot]
     revision: int
     status: str
     detail: str | None = None
@@ -51,6 +52,7 @@ class ActiveRecordingFeed:
             int, tuple[Callable[[ActiveRecordingState], None], Callable[[Callable[[], None]], Any], bool]
         ] = {}
         self._powerup_deliveries: dict[int, list[ActiveRecordingState]] = {}
+        self._recovering: set[Path] = set()
 
     @staticmethod
     def _key(path: Path | str) -> Path:
@@ -66,6 +68,32 @@ class ActiveRecordingFeed:
     def state_for(self, path: Path | str) -> ActiveRecordingState | None:
         with self._lock:
             return self._states.get(self._key(path))
+
+    def failed_states(self) -> tuple[ActiveRecordingState, ...]:
+        with self._lock:
+            return tuple(state for state in self._states.values() if state.status == FINALIZE_FAILED)
+
+    def recover_failed(self, path: Path | str) -> Path:
+        """Export a verified recovery copy before releasing the failed revision."""
+        from infra.vod_storage import save_recovery_copy
+
+        key = self._key(path)
+        with self._lock:
+            state = self._states.get(key)
+            if state is None or state.status != FINALIZE_FAILED:
+                raise ValueError("No failed recording at this path.")
+            if key in self._recovering:
+                raise RuntimeError("Recovery already in progress.")
+            self._recovering.add(key)
+        try:
+            recovered = save_recovery_copy(state.loaded_vod)
+            with self._lock:
+                if self._states.get(key) is state:
+                    del self._states[key]
+            return recovered
+        finally:
+            with self._lock:
+                self._recovering.discard(key)
 
     def subscribe(
         self,
@@ -91,6 +119,9 @@ class ActiveRecordingFeed:
     def start(self, metadata: VodMetadata) -> ActiveRecordingState:
         key = self._key(metadata.path)
         with self._lock:
+            existing = self._states.get(key)
+            if existing is not None and existing.status == FINALIZE_FAILED:
+                raise RuntimeError("Recover the failed recording before reusing its path.")
             # A completed run may still be open in a tab, but the tab owns its
             # prepared immutable package.  Do not retain every completed run's
             # full snapshot tuple for the lifetime of the application.  A
@@ -105,7 +136,7 @@ class ActiveRecordingFeed:
             state = ActiveRecordingState(
                 path=key,
                 metadata=replace(metadata, path=key),
-                snapshots=(),
+                snapshots=SnapshotHistory(),
                 revision=self._revision,
                 status=RECORDING,
                 powerup_history=PowerupHistory(),
@@ -127,7 +158,7 @@ class ActiveRecordingFeed:
             state = ActiveRecordingState(
                 path=key,
                 metadata=replace(metadata, path=key),
-                snapshots=current.snapshots + (snapshot,),
+                snapshots=current.snapshots.append(snapshot),
                 revision=self._revision,
                 status=RECORDING,
                 powerup_history=current.powerup_history,

@@ -74,7 +74,7 @@ def _show_startup_storage_error(message: str) -> None:
         pass
 
 
-def main():
+def main() -> int:
     from infra.app_restart import launch_restart, wait_for_previous_instance
     from infra.data_storage import (
         StorageError,
@@ -87,7 +87,7 @@ def main():
         initialize_storage()
     except (StorageError, OSError) as exc:
         _show_startup_storage_error(str(exc))
-        return
+        return 1
     from infra.data_storage import profile_read_only_reason
     if not profile_read_only_reason():
         install_crash_journal()
@@ -98,7 +98,7 @@ def main():
             mark_clean_exit()
             print("[CRITICAL ERROR] Missing dependency: keyboard.")
             print("Install it with: pip install keyboard")
-            return
+            return 1
 
         app_type = _load_gui_application()
         log_runtime_event("application.constructing")
@@ -130,6 +130,13 @@ def main():
                 f"Automatic restart failed: {exc}\n\n"
                 "Start BonkScanner manually to perform the scheduled migration."
             )
+            return 1
+
+    if clean_shutdown is False:
+        from app.shutdown import FORCED_SHUTDOWN_EXIT_CODE
+        return FORCED_SHUTDOWN_EXIT_CODE
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

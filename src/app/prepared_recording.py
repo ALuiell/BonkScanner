@@ -9,7 +9,8 @@ from typing import Callable
 
 from app.latest_wins_loader import LoadCancelled
 from app.vod_library import load_vod
-from core.run_summary import build_stage_summary
+from core.run_summary import build_stage_summary, stage_number_sequence
+from core.cooperative import checked_iter
 from infra.vod_storage import LoadedVod
 from projections.scrubber import ScrubberModel, build_model
 from core.powerup_history import POWERUPS_SERIES
@@ -64,11 +65,17 @@ def prepare_loaded_recording(
     _check_cancelled(cancelled)
     if progress is not None:
         progress({"phase": "Preparing timeline", "fraction": None})
-    model = build_model(vod.snapshots, series_keys=tuple(k for k in keys if k != POWERUPS_SERIES))
+    checkpoint = (lambda: _check_cancelled(cancelled)) if cancelled is not None else None
+    snapshots = vod.snapshots
+    if not isinstance(snapshots, tuple):
+        snapshots = tuple(checked_iter(snapshots, checkpoint))
+    numbers = stage_number_sequence(snapshots, checkpoint=checkpoint)
+    model = build_model(snapshots, series_keys=tuple(k for k in keys if k != POWERUPS_SERIES),
+                        stage_numbers=numbers, checkpoint=checkpoint)
     _check_cancelled(cancelled)
-    projection = build_axis_projection(vod.snapshots)
-    stages = tuple(build_stage_summary(vod.snapshots))
-    time_index = SnapshotTimeIndex.build(vod.snapshots)
+    projection = build_axis_projection(snapshots, checkpoint=checkpoint)
+    stages = tuple(build_stage_summary(snapshots, stage_numbers=numbers, checkpoint=checkpoint))
+    time_index = SnapshotTimeIndex(projection.times, tuple(range(len(projection.times))))
     _check_cancelled(cancelled)
     if progress is not None:
         progress({"phase": "Rendering", "fraction": 1.0})

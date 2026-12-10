@@ -132,6 +132,7 @@ class RefreshTaskDiagnostics:
     next_due_at: float | None
     last_duration_ms: float | None
     state_changed_at: float | None
+    pending_age_ms: float | None = None
 
 
 @dataclass(frozen=True)
@@ -160,6 +161,9 @@ class RefreshTask:
     last_health_event_at: float | None = None
     last_health_error: str | None = None
     pending: Future | None = None
+    pending_timeout_ms: int = 30_000
+    pending_timed_out: bool = False
+    pending_completion: list[float] | None = None
 
 
 class RefreshCoordinator:
@@ -204,6 +208,8 @@ class RefreshCoordinator:
             raise ValueError("Refresh task interval must be positive")
         if task.failure_retry_ms is not None and task.failure_retry_ms < 1:
             raise ValueError("Refresh task failure retry interval must be positive")
+        if task.pending_timeout_ms < 1:
+            raise ValueError("Refresh task pending timeout must be positive")
         if task.task_id in self._tasks:
             raise ValueError(f"Refresh task already registered: {task.task_id}")
         if not isinstance(task.phase, int):
@@ -218,15 +224,24 @@ class RefreshCoordinator:
         context = RefreshTickContext(pass_id=self._pass_id, started_at=now, clock=self._now)
         ran: list[str] = []
         for task in self._ordered_tasks():
+            now = self._now()
             if task.pending is not None:
                 if not task.pending.done():
+                    age_ms = max(0.0, (now - task.last_started_at) * 1000.0)
+                    if age_ms >= task.pending_timeout_ms and not task.pending_timed_out:
+                        task.pending_timed_out = True
+                        self._record_failure(task, TimeoutError("refresh result remains pending"), now=now)
+                    # A timeout is diagnostic only: never overlap an unfinished job.
                     continue
                 job, task.pending = task.pending, None
+                completion, task.pending_completion = task.pending_completion, None
+                finished_at = completion[0] if completion else now
+                task.pending_timed_out = False
                 try:
                     self._record_result(task, job.result(), now)
                 except Exception as exc:
                     self._record_failure(task, exc, now=now)
-                task.last_duration_ms = max(0.0, (now - task.last_started_at) * 1000.0)
+                task.last_duration_ms = max(0.0, (finished_at - task.last_started_at) * 1000.0)
             try:
                 required = bool(task.required())
             except Exception as exc:
@@ -234,8 +249,8 @@ class RefreshCoordinator:
                 continue
             if not required or not self._is_due(task, now):
                 continue
-            task.last_started_at = now
             task_run_started_at = self._now()
+            task.last_started_at = task_run_started_at
             try:
                 succeeded = task.run(context)
             except Exception as exc:  # Diagnostics must not stop other tasks.
@@ -243,6 +258,11 @@ class RefreshCoordinator:
             else:
                 if isinstance(succeeded, Future):
                     task.pending = succeeded
+                    task.pending_timed_out = False
+                    # Each future owns its own timestamp; a late callback cannot
+                    # overwrite the metrics of the next request.
+                    completion = task.pending_completion = []
+                    succeeded.add_done_callback(lambda _job, stamp=completion: stamp.append(self._now()))
                 else:
                     self._record_result(task, succeeded, self._now())
             finally:
@@ -279,6 +299,8 @@ class RefreshCoordinator:
                     next_due_at=self._next_due_at(task, now),
                     last_duration_ms=task.last_duration_ms,
                     state_changed_at=task.state_changed_at,
+                    pending_age_ms=(max(0.0, (now - task.last_started_at) * 1000.0)
+                                    if task.pending is not None and task.last_started_at is not None else None),
                 )
             )
         return tuple(result)

@@ -63,7 +63,7 @@ class MainEntrypointTests(unittest.TestCase):
         with patch.object(main, "install_crash_journal") as journal, patch.object(
             main, "_show_startup_storage_error"
         ) as show_error, patch.object(main, "_initialize_configuration") as config:
-            main.main()
+            self.assertEqual(main.main(), 1)
 
         journal.assert_not_called()
         config.assert_not_called()
@@ -92,7 +92,7 @@ class MainEntrypointTests(unittest.TestCase):
             main, "mark_clean_exit"
         ), patch.object(main, "keyboard", None):
             with redirect_stdout(stdout):
-                main.main()
+                self.assertEqual(main.main(), 1)
 
         output = stdout.getvalue()
         self.assertIn("[CRITICAL ERROR] Missing dependency: keyboard.", output)

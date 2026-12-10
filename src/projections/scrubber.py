@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 
 from core.item_metadata import ITEM_RARITY_BY_NAME, normalize_item_name_for_rarity
 from core.run_summary import item_counts, stage_number_sequence
+from core.cooperative import checked_iter
 from core.stage_rules import XP_GAIN_CAP, difficulty_cap, stage_duration_seconds
 from core.stats.types import PLAYER_STAT_GROUPS
 from core.powerup_history import POWERUPS_SERIES
@@ -236,23 +237,23 @@ def _item_total(snapshot) -> float:
     return float(sum(item_counts(getattr(snapshot, "items", ())).values()))
 
 
-def _raw_values(snapshots, key: str) -> tuple[float | None, ...]:
+def _raw_values(snapshots, key: str, *, checkpoint=None) -> tuple[float | None, ...]:
     if key == KILLS_SERIES:
         return tuple(
             None if getattr(snapshot, "mob_kills", None) is None else float(snapshot.mob_kills)
-            for snapshot in snapshots
+            for snapshot in checked_iter(snapshots, checkpoint)
         )
     if key == ITEMS_SERIES:
-        return tuple(_item_total(snapshot) for snapshot in snapshots)
-    return tuple(_stat_value(snapshot, key) for snapshot in snapshots)
+        return tuple(_item_total(snapshot) for snapshot in checked_iter(snapshots, checkpoint))
+    return tuple(_stat_value(snapshot, key) for snapshot in checked_iter(snapshots, checkpoint))
 
 
-def build_series(snapshots, keys) -> dict[str, Series]:
+def build_series(snapshots, keys, *, checkpoint=None) -> dict[str, Series]:
     """One ``Series`` per requested key, with axis groups already resolved."""
-    raw = {key: _raw_values(snapshots, key) for key in keys}
+    raw = {key: _raw_values(snapshots, key, checkpoint=checkpoint) for key in keys}
     own_max: dict[str, float] = {}
     for key, values in raw.items():
-        readings = [value for value in values if value is not None]
+        readings = [value for value in checked_iter(values, checkpoint) if value is not None]
         own_max[key] = max(readings) if readings else 0.0
 
     group_max: dict[str, float] = {}
@@ -276,7 +277,7 @@ def build_series(snapshots, keys) -> dict[str, Series]:
     return built
 
 
-def build_stage_bands(snapshots) -> tuple[StageBand, ...]:
+def build_stage_bands(snapshots, *, stage_numbers=None, checkpoint=None) -> tuple[StageBand, ...]:
     """Consecutive runs of the same stage, as bands.
 
     Grouped on ``run_summary.stage_number_sequence`` and **not** on the raw
@@ -293,11 +294,12 @@ def build_stage_bands(snapshots) -> tuple[StageBand, ...]:
     A run that produces a single Stage 1 band is reporting that no transition
     was observed, which for a short recording is simply true.
     """
-    snapshots = tuple(snapshots or ())
+    if not isinstance(snapshots, tuple):
+        snapshots = tuple(checked_iter(snapshots or (), checkpoint))
     if not snapshots:
         return ()
 
-    numbers = stage_number_sequence(snapshots)
+    numbers = stage_numbers if stage_numbers is not None else stage_number_sequence(snapshots, checkpoint=checkpoint)
     if not numbers:
         return ()
 
@@ -321,7 +323,7 @@ def build_stage_bands(snapshots) -> tuple[StageBand, ...]:
             )
         )
 
-    for index in range(1, len(numbers)):
+    for index in checked_iter(range(1, len(numbers)), checkpoint):
         if numbers[index] != numbers[index - 1]:
             close(index - 1, numbers[start])
             start = index
@@ -329,7 +331,7 @@ def build_stage_bands(snapshots) -> tuple[StageBand, ...]:
     return tuple(bands)
 
 
-def build_cap_steps(snapshots, key: str) -> tuple[CapStep, ...]:
+def build_cap_steps(snapshots, key: str, *, checkpoint=None) -> tuple[CapStep, ...]:
     """The cap staircase for ``key``, collapsed to runs of equal value.
 
     Difficulty's cap depends on the stage *and* on whether the ghosts have been
@@ -344,7 +346,7 @@ def build_cap_steps(snapshots, key: str) -> tuple[CapStep, ...]:
         return ()
 
     steps: list[CapStep] = []
-    for index, snapshot in enumerate(snapshots):
+    for index, snapshot in enumerate(checked_iter(snapshots, checkpoint)):
         stage_index = getattr(snapshot, "stage_index", None)
         stage_timer = float(getattr(snapshot, "stage_time_seconds", 0.0) or 0.0)
         # `is_graveyard=False` is not an assumption about this run so much as
@@ -361,14 +363,14 @@ def build_cap_steps(snapshots, key: str) -> tuple[CapStep, ...]:
             steps[-1] = CapStep(start=steps[-1].start, end=index, value=value)
         else:
             steps.append(CapStep(start=index, end=index, value=value))
-    return _absorb_cap_spikes(tuple(steps))
+    return _absorb_cap_spikes(tuple(steps), checkpoint=checkpoint)
 
 
 #: A cap step this short between two identical neighbours is not a real step.
 CAP_SPIKE_MAX_SPAN = 2
 
 
-def _absorb_cap_spikes(steps: tuple[CapStep, ...]) -> tuple[CapStep, ...]:
+def _absorb_cap_spikes(steps: tuple[CapStep, ...], *, checkpoint=None) -> tuple[CapStep, ...]:
     """Merge away one- or two-snapshot steps wedged between equal neighbours.
 
     Not cosmetic smoothing: after the Graveyard boss the stage timer resumes
@@ -384,6 +386,8 @@ def _absorb_cap_spikes(steps: tuple[CapStep, ...]) -> tuple[CapStep, ...]:
     merged = [steps[0]]
     index = 1
     while index < len(steps):
+        if checkpoint is not None and index % 64 < 2:
+            checkpoint()
         step = steps[index]
         previous = merged[-1]
         following = steps[index + 1] if index + 1 < len(steps) else None
@@ -406,12 +410,12 @@ def _rarity_of(item_name: str) -> str | None:
     return ITEM_RARITY_BY_NAME.get(normalize_item_name_for_rarity(item_name))
 
 
-def build_markers(snapshots) -> tuple[Marker, ...]:
+def build_markers(snapshots, *, checkpoint=None) -> tuple[Marker, ...]:
     """Legendary/rare item gains and banishes, one marker per event."""
     markers: list[Marker] = []
     previous_counts: dict[str, int] = {}
     previous_banishes: set[str] = set()
-    for index, snapshot in enumerate(snapshots):
+    for index, snapshot in enumerate(checked_iter(snapshots, checkpoint)):
         counts = item_counts(getattr(snapshot, "items", ()))
         if index:
             for name, count in counts.items():
@@ -442,19 +446,20 @@ def build_markers(snapshots) -> tuple[Marker, ...]:
     return tuple(markers)
 
 
-def build_model(snapshots, *, series_keys=()) -> ScrubberModel:
+def build_model(snapshots, *, series_keys=(), stage_numbers=None, checkpoint=None) -> ScrubberModel:
     """The whole model for one recording. Call once per load, not per frame."""
-    snapshots = tuple(snapshots or ())
+    if not isinstance(snapshots, tuple):
+        snapshots = tuple(checked_iter(snapshots or (), checkpoint))
     if not snapshots:
         return ScrubberModel(count=0)
     keys = tuple(key for key in dict.fromkeys(series_keys) if key != POWERUPS_SERIES) or tuple(
         key for slot in DEFAULT_SLOTS for key in slot
     )
-    caps = {key: build_cap_steps(snapshots, key) for key in ("Difficulty", "XP Gain")}
+    caps = {key: build_cap_steps(snapshots, key, checkpoint=checkpoint) for key in ("Difficulty", "XP Gain")}
     return ScrubberModel(
         count=len(snapshots),
-        stages=build_stage_bands(snapshots),
-        markers=build_markers(snapshots),
-        _series=build_series(snapshots, keys),
+        stages=build_stage_bands(snapshots, stage_numbers=stage_numbers, checkpoint=checkpoint),
+        markers=build_markers(snapshots, checkpoint=checkpoint),
+        _series=build_series(snapshots, keys, checkpoint=checkpoint),
         _caps={key: steps for key, steps in caps.items() if steps},
     )

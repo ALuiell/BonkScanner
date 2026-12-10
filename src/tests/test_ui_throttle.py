@@ -117,6 +117,24 @@ class UiUpdateThrottleTests(unittest.TestCase):
         self.assertEqual(["a", "b"], runs)
         self.assertFalse(throttle.flush(), "nothing left to flush")
 
+    def test_old_timeout_cannot_deliver_a_request_after_flush(self):
+        throttle, clock, scheduler = build_throttle()
+        runs = []
+        throttle.request(lambda: runs.append(clock()))
+        clock.advance(.02)
+        throttle.request(lambda: runs.append(clock()))
+        clock.advance(.06)
+        throttle.flush()
+        clock.advance(.01)
+        throttle.request(lambda: runs.append(clock()))
+        clock.advance(.01)
+        scheduler.fire()
+        self.assertEqual(len(runs), 2)
+        self.assertTrue(throttle.has_pending)
+        clock.advance(.08)
+        scheduler.fire()
+        self.assertAlmostEqual(runs[-1] - runs[-2], .1)
+
     def test_cancel_drops_the_queued_callback(self) -> None:
         """For frames made meaningless, not merely stale -- see the tab callers."""
         throttle, _clock, scheduler = build_throttle()

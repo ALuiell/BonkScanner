@@ -205,6 +205,7 @@ class AppRuntime:
         if self._started:
             return
         self._started = True
+        self.vod_capture.configure_finalization_scheduler(schedule)
         if self.ports.post_to_ui is not None:
             self.player_stats_refresh.use_background_sampler(
                 PlayerSampleWorker(map_transition_recovery_grace=self._map_transition.recovery_grace_active),
@@ -304,7 +305,8 @@ class AppRuntime:
         )
         timed_out.extend(f"in_game_overlay.{name}" for name in self._pending(overlay_result))
         if self._shutdown_jobs is None:
-            if self.vod_recorder.is_recording and hasattr(self.vod_recorder, "begin_stop"):
+            if ((self.vod_recorder.is_recording or self.vod_capture.is_finalizing())
+                    and hasattr(self.vod_recorder, "begin_stop")):
                 job = self._step("vod_recorder", self.vod_capture.begin_stop_for_shutdown)
                 if self._wait_shutdown_job("vod_recorder", job, deadline):
                     self._finish_recording_shutdown(job)

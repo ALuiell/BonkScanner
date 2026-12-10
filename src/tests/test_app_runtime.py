@@ -150,6 +150,44 @@ class AppRuntimeTests(unittest.TestCase):
             self.assertFalse(result.result())
             apply.assert_not_called()
 
+    def test_rejected_or_failing_ui_delivery_does_not_latch_pending_result(self):
+        runtime = AppRuntime(_Coordinator([]), _ports([], []))
+        runtime.run_lifecycle = SimpleNamespace(state_for_refresh=lambda _context=None: RuntimeGameState(
+            mode=RuntimeGameMode.IN_GAME, current_stage_ptr=42,
+        ))
+        service = runtime.player_stats_refresh
+        jobs = [Future(), Future(), Future()]
+        submitted = []
+        callbacks = []
+        def submit(*_args):
+            job = jobs[len(submitted)]
+            submitted.append(job)
+            return job
+        def post(callback):
+            callbacks.append(callback)
+            if len(callbacks) == 1:
+                return False
+            if len(callbacks) == 2:
+                raise RuntimeError("dispatcher unavailable")
+            return True
+        service.use_background_sampler(SimpleNamespace(submit=submit, begin_close=lambda: None), post)
+        with patch.object(service, "_apply_sample") as apply:
+            first = service.refresh_now()
+            jobs[0].set_result((object(), {}))
+            self.assertFalse(first.result())
+            second = service.refresh_now()
+            jobs[1].set_result((object(), {}))
+            with self.assertRaisesRegex(RuntimeError, "dispatcher unavailable"):
+                second.result()
+            third = service.refresh_now()
+            jobs[2].set_result((object(), {}))
+            service.stop_sampling()
+            self.assertFalse(third.result())
+            for callback in callbacks:
+                callback()
+            apply.assert_not_called()
+        self.assertEqual(len(submitted), 3)
+
     def test_roll_collection_demands_context_without_live_tab_or_recording(self):
         runtime = AppRuntime(_Coordinator([]), _ports([], [], roll_analytics_active=True))
         with patch("app.runtime.in_game_overlay_requires_player_stats_refresh", return_value=False), patch(

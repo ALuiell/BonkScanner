@@ -3,13 +3,15 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+import hashlib
 import json
 from math import isfinite
 import os
 from pathlib import Path
 import threading
 import time
-from typing import Any
+from typing import Any, Sequence
+from uuid import uuid4
 
 from infra import paths
 
@@ -207,7 +209,7 @@ class VodMetadata:
 @dataclass(frozen=True)
 class LoadedVod:
     metadata: VodMetadata
-    snapshots: tuple[VodSnapshot, ...]
+    snapshots: Sequence[VodSnapshot]
     powerup_history: PowerupHistory | None = None
 
 
@@ -396,8 +398,8 @@ class VodRecorder:
         character_id: int | None = None,
         character_name: str | None = None,
     ) -> Path:
-        if self.is_recording or self._file is not None:
-            raise RuntimeError("VOD recorder is already active.")
+        if self.is_recording or self._file is not None or self._stop_job is not None:
+            raise RuntimeError("VOD recorder is already active or finalizing.")
         self._write_error = None
         from infra.data_storage import require_profile_write
         require_profile_write(self.vods_dir)
@@ -472,11 +474,29 @@ class VodRecorder:
         self.is_recording = False
         return self._finish_stop()
 
+    @property
+    def is_finalizing(self) -> bool:
+        return self._stop_job is not None
+
+    def finish_stop(self, job) -> str:
+        if job is not self._stop_job or not job.done():
+            raise RuntimeError("Recording finalization has not completed.")
+        try:
+            return job.result()
+        finally:
+            self._stop_job = None
+
     def begin_stop(self):
         if self._stop_job is None:
             self._final_duration_seconds = self.elapsed_seconds()
+            was_recording = self.is_recording
             self.is_recording = False
-            self._stop_job = self._writer_executor().submit(self._finish_stop)
+            try:
+                self._stop_job = self._writer_executor().submit(self._finish_stop)
+            except Exception:
+                self.is_recording = was_recording
+                self._final_duration_seconds = None
+                raise
         return self._stop_job
 
     def _finish_stop(self) -> str:
@@ -535,6 +555,7 @@ class VodRecorder:
         if self._writer is not None:
             writer, self._writer = self._writer, None
             writer.shutdown(wait=True)
+        self._stop_job = None
         if self._file is not None:
             opened_file, self._file = self._file, None
             opened_file.close()
@@ -785,6 +806,64 @@ def load_vod(
     return LoadedVod(metadata=metadata, snapshots=tuple(snapshots),
                      powerup_history=(PowerupHistory(tuple(powerup_observations), summary_record is not None)
                                       if version >= 12 else None))
+
+
+def save_recovery_copy(vod: LoadedVod) -> Path:
+    """Persist the in-memory portion of a failed recording without replacing its original.
+
+    No summary is written: recovery must not claim that a failed run was
+    finalized. Release the sole memory copy only after this function succeeds.
+    """
+    from infra.data_storage import require_profile_write
+
+    metadata = vod.metadata
+    parent = metadata.path.parent
+    require_profile_write(parent)
+    token = uuid4().hex
+    target = parent / f"recovered-{metadata.path.stem[:80]}-{token}.jsonl"
+    temp = parent / f".recovery-{token}.tmp"
+    digest = hashlib.sha256()
+
+    def records():
+        yield {
+            "type": "metadata", "version": VOD_FORMAT_VERSION,
+            "name": f"Recovered partial: {metadata.name}",
+            "created_at": metadata.created_at,
+            "snapshot_interval_seconds": metadata.interval_seconds,
+            "run_seed": metadata.run_seed,
+            "character_id": metadata.character_id,
+            "character_name": metadata.character_name,
+        }
+        for snapshot in vod.snapshots:
+            yield _snapshot_to_record(snapshot)
+        if vod.powerup_history is not None:
+            for observation in vod.powerup_history.observations:
+                yield observation.to_record()
+
+    try:
+        with temp.open("xb") as stream:
+            for record in records():
+                payload = (_dumps_record(record) + "\n").encode("utf-8")
+                digest.update(payload)
+                stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        actual = hashlib.sha256()
+        with temp.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                actual.update(chunk)
+        if actual.digest() != digest.digest():
+            raise OSError("Recovery file could not be verified.")
+        # Atomic, exclusive publication on the same volume. Do not replace any
+        # existing recording, even if another process created the target.
+        os.link(temp, target)
+        clear_vod_metadata_cache()
+        return target
+    finally:
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def load_vod_metadata(path: Path) -> VodMetadata:

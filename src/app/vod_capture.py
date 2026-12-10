@@ -213,6 +213,11 @@ class VodCapture:
         self.player_stats_recording_seed_missing_since = None
         self.player_stats_recording_run_time_seconds = None
         self.player_stats_auto_start_detection_streak = 0
+        self._finalization_scheduler = None
+        self._manual_stop_job = None
+        self._manual_stop_started_at = None
+        self._manual_stop_warned = False
+        self._manual_stop_transferred = False
 
     # -- read-only views the UI needs -------------------------------------
 
@@ -270,13 +275,60 @@ class VodCapture:
             if feed is not None:
                 feed.update_powerups(recorder.powerup_history)
 
+    def configure_finalization_scheduler(self, schedule) -> None:
+        self._finalization_scheduler = schedule
+
+    def is_finalizing(self) -> bool:
+        return self._manual_stop_job is not None
+
+    def _begin_interactive_stop(self):
+        try:
+            job = self.begin_stop_for_shutdown()
+        except Exception as exc:
+            self._log(f"Could not begin recording finalization: {exc}", tag="error")
+            self._player_stats_view().set_recording_status_text(str(exc))
+            return
+        if job is None:
+            return
+        self._manual_stop_job = job
+        self._manual_stop_started_at = self._clock()
+        self._manual_stop_warned = False
+        self._manual_stop_transferred = False
+        self._player_stats_view().refresh_player_stats_timeline_ui()
+        self._poll_interactive_stop()
+
+    def _poll_interactive_stop(self, *, schedule_next=True):
+        job = self._manual_stop_job
+        if job is None or self._manual_stop_transferred:
+            return
+        if job.done():
+            self.stop_recording(log_message="[*] Player stats recording stopped.",
+                                finalize_snapshot=False, completed_stop=job)
+            self._player_stats_view().refresh_player_stats_timeline_ui()
+            return
+        if not self._manual_stop_warned and self._clock() - self._manual_stop_started_at >= 15.0:
+            self._manual_stop_warned = True
+            self._log("Recording finalization is still waiting for disk I/O.", tag="warning")
+        if schedule_next:
+            try:
+                self._finalization_scheduler(50, self._poll_interactive_stop)
+            except Exception as exc:
+                # The regular lifecycle tick remains a completion fallback.
+                self._log(f"Could not schedule recording finalization: {exc}", tag="warning")
+
     def toggle_recording(self):
+        if self.is_finalizing():
+            return
         recorder = self._recorder()
         if recorder.is_recording or self.is_recording_armed():
             self.player_stats_recording_armed = False
             self.player_stats_recording_waiting_mode = None
             if bool(getattr(config, "AUTO_START_RECORDING", False)):
                 self.player_stats_auto_recording_suppressed = True
+            if (recorder.is_recording and self._finalization_scheduler is not None
+                    and callable(getattr(recorder, "begin_stop", None))):
+                self._begin_interactive_stop()
+                return
             self.stop_recording(log_message="[*] Player stats recording stopped.")
         else:
             self.player_stats_recording_armed = True
@@ -337,6 +389,8 @@ class VodCapture:
         stage_index: int | None = None,
         run_time_seconds: float | None = None,
     ):
+        if self.is_finalizing():
+            raise RuntimeError("Wait for the previous recording to finish.")
         generation = self._recording_generation()
         abandoned_restarts = self._abandoned_restart_count()
         identity = None
@@ -378,6 +432,9 @@ class VodCapture:
         )
 
     def begin_stop_for_shutdown(self):
+        if self._manual_stop_job is not None:
+            self._manual_stop_transferred = True
+            return self._manual_stop_job
         recorder = self._recorder()
         if not recorder.is_recording:
             return None
@@ -408,7 +465,12 @@ class VodCapture:
         stop_error = None
         stop_status = None
         try:
-            stop_status = recorder.stop() if completed_stop is None else completed_stop.result()
+            if completed_stop is None:
+                stop_status = recorder.stop()
+            elif callable(getattr(recorder, "finish_stop", None)):
+                stop_status = recorder.finish_stop(completed_stop)
+            else:
+                stop_status = completed_stop.result()
         except Exception as exc:
             stop_error = exc
             try:
@@ -416,6 +478,8 @@ class VodCapture:
             except Exception:
                 pass
         finally:
+            if completed_stop is self._manual_stop_job:
+                self._manual_stop_job = None
             # Recorder.stop() can fail while flushing a summary or closing a
             # full/removed file. The logical recording still has to end, or
             # every later refresh keeps treating a broken writer as active.
@@ -471,6 +535,9 @@ class VodCapture:
         auto-start paths below, both of which are only ever reached from this
         method and so carry the pass down (section 12.8, 28c commit 2).
         """
+        if self.is_finalizing():
+            self._poll_interactive_stop(schedule_next=False)
+            return None
         # Reuses the lifecycle state the 500 ms driver already refreshes once a
         # second, rather than issuing its own uncached get_runtime_game_state().
         # At this task's old 10 s cadence that extra heavy read was affordable;
@@ -677,7 +744,7 @@ class VodCapture:
         stage_ptr: int,
         stage_index: int | None = None,
     ) -> bool:
-        if self._recording_generation() is None or self._recorder().is_recording:
+        if self.is_finalizing() or self._recording_generation() is None or self._recorder().is_recording:
             self.player_stats_auto_start_detection_streak = 0
             return False
         if bool(self.player_stats_auto_recording_suppressed):

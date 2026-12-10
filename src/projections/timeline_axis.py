@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from math import isfinite
 
 from projections import formatting
+from core.cooperative import checked_iter
 
 
 AXIS_TIME = "time"
@@ -22,11 +23,11 @@ def _safe_time(snapshot, fallback: float) -> float:
     return value if isfinite(value) else fallback
 
 
-def snapshot_times(snapshots) -> tuple[float, ...]:
+def snapshot_times(snapshots, *, checkpoint=None) -> tuple[float, ...]:
     """Monotonic compare-times, with index progress as a stable fallback."""
     values: list[float] = []
     previous = 0.0
-    for index, snapshot in enumerate(snapshots or ()):
+    for index, snapshot in enumerate(checked_iter(snapshots or (), checkpoint)):
         value = max(previous, _safe_time(snapshot, float(index)))
         values.append(value)
         previous = value
@@ -73,11 +74,8 @@ class SnapshotTimeIndex:
 
     @classmethod
     def build(cls, snapshots) -> "SnapshotTimeIndex":
-        entries = [(value, index) for index, value in enumerate(snapshot_times(snapshots))]
-        return cls(
-            tuple(value for value, _index in entries),
-            tuple(index for _value, index in entries),
-        )
+        times = snapshot_times(snapshots)
+        return cls(times, tuple(range(len(times))))
 
     def nearest(self, target_time: float) -> int:
         if not self.times:
@@ -90,8 +88,9 @@ class SnapshotTimeIndex:
                 continue
             value = self.times[neighbour]
             low = bisect.bisect_left(self.times, value)
-            high = bisect.bisect_right(self.times, value)
-            candidate = (abs(value - target), min(self.indices[low:high]))
+            # Build preserves original index order, so the leftmost member
+            # is the earliest index in the equal-time group.
+            candidate = (abs(value - target), self.indices[low])
             if best is None or candidate < best:
                 best = candidate
         return 0 if best is None else best[1]
@@ -102,17 +101,19 @@ def build_axis_projection(
     *,
     mode: str = AXIS_TIME,
     common_duration: float | None = None,
+    checkpoint=None,
 ) -> TimelineAxisProjection:
-    snapshots = tuple(snapshots or ())
+    if not isinstance(snapshots, tuple):
+        snapshots = tuple(checked_iter(snapshots or (), checkpoint))
     mode = mode if mode in AXIS_MODES else AXIS_TIME
-    times = snapshot_times(snapshots)
+    times = snapshot_times(snapshots, checkpoint=checkpoint)
     own_duration = times[-1] if times else 0.0
     duration = max(float(common_duration or 0.0), own_duration, 1.0)
     if mode == AXIS_PROGRESS:
         denominator = max(len(snapshots) - 1, 1)
         positions = tuple(index / denominator for index in range(len(snapshots)))
     else:
-        positions = tuple(max(0.0, min(1.0, value / duration)) for value in times)
+        positions = tuple(max(0.0, min(1.0, value / duration)) for value in checked_iter(times, checkpoint))
     return TimelineAxisProjection(times, positions, duration, mode)
 
 

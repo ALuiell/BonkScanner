@@ -156,6 +156,8 @@ class LocalOverlayServer:
         self._server: _OverlayHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._lifecycle_lock = threading.RLock()
+        self._stop_worker: threading.Thread | None = None
+        self._stop_result = True
         self.last_error: str | None = None
         # When a client last asked for overlay state. `is_running` answers
         # "did the server start", which is not the question a streamer has --
@@ -203,6 +205,10 @@ class LocalOverlayServer:
 
     def start(self) -> None:
         with self._lifecycle_lock:
+            if self._stop_worker is not None and self._stop_worker.is_alive():
+                raise RuntimeError("The previous overlay server is still stopping.")
+            if not self._stop_result and self._server is not None:
+                raise RuntimeError("The previous overlay server has not stopped cleanly.")
             if (
                 self._server is not None
                 and self._thread is not None
@@ -269,38 +275,62 @@ class LocalOverlayServer:
                     self.last_error = str(exc)
 
     def stop(self, *, timeout_seconds: float = 2.0) -> bool:
-        errors: list[Exception] = []
-        thread_alive = False
+        """Bound the whole cleanup, not just the final thread join."""
+        deadline = time.monotonic() + max(0.0, float(timeout_seconds))
         with self._lifecycle_lock:
-            server = self._server
-            thread = self._thread
-            self._server = None
-            self._thread = None
-            if server is not None:
+            worker = self._stop_worker
+            if worker is None or not worker.is_alive():
+                server, thread = self._server, self._thread
+                if server is None and thread is None:
+                    return self._stop_result
+                self._stop_result = False
+                worker = threading.Thread(
+                    target=self._stop_owned_server, args=(server, thread),
+                    name="BonkOverlayStop", daemon=True,
+                )
+                self._stop_worker = worker
+                try:
+                    worker.start()
+                except Exception as exc:
+                    self._stop_worker = None
+                    self.last_error = str(exc)
+                    return False
+        # Never hold the lifecycle lock while waiting for the serving thread.
+        worker.join(timeout=max(0.0, deadline - time.monotonic()))
+        with self._lifecycle_lock:
+            if worker.is_alive():
+                self.last_error = "Overlay server cleanup is still pending."
+                return False
+            return self._stop_result
+
+    def _stop_owned_server(self, server, thread) -> None:
+        errors: list[Exception] = []
+        if server is not None:
+            # BaseServer.shutdown must not wait for a serve_forever that
+            # already exited. A running owner retains custody until joined.
+            if thread is None or thread.is_alive():
                 try:
                     server.shutdown()
                 except Exception as exc:
                     errors.append(exc)
-                try:
-                    server.server_close()
-                except Exception as exc:
-                    errors.append(exc)
-            if (
-                thread is not None
-                and thread is not threading.current_thread()
-                and thread.is_alive()
-            ):
-                try:
-                    thread.join(timeout=max(0.0, float(timeout_seconds)))
-                except Exception as exc:
-                    errors.append(exc)
-                thread_alive = thread.is_alive()
-            if errors:
-                # Shutdown is best-effort during both an interactive stop and
-                # application teardown. Preserve diagnostics without letting a
-                # cleanup exception escape through a Qt slot.
-                self.last_error = "; ".join(str(error) for error in errors)
-        return not thread_alive
+            try:
+                server.server_close()
+            except Exception as exc:
+                errors.append(exc)
+        if thread is not None and thread.is_alive():
+            try:
+                thread.join()
+            except Exception as exc:
+                errors.append(exc)
+        success = not errors and (thread is None or not thread.is_alive())
+        with self._lifecycle_lock:
+            self._stop_result = success
+            if success:
+                self._server = None
+                self._thread = None
+                self.last_error = None
+            else:
+                self.last_error = "; ".join(str(error) for error in errors) or "Overlay server is still running."
 
 
 class OverlayRequestHandler(BaseHTTPRequestHandler):
