@@ -74,6 +74,26 @@ class ConfigRecordingSettings:
         value = config.user_config.get("RECORDINGS_RECOVERY_DIRECTORY")
         return value.strip() if isinstance(value, str) and value.strip() else None
 
+    def recovery_profile_key(self, primary):
+        from infra.recording_recovery import recovery_profile_key
+        from infra.data_storage import profile_read_only_reason
+        import re
+
+        with config.config_lock:
+            key = config.user_config.get("RECORDINGS_RECOVERY_PROFILE_KEY")
+            if isinstance(key, str) and re.fullmatch(r"[0-9a-f]{24}", key):
+                return key
+            if key is not None:
+                raise ValueError("Invalid stored recording recovery identity.")
+            key = recovery_profile_key(primary)
+            if profile_read_only_reason():
+                return key
+            result = config.update_config(lambda candidate:
+                candidate.__setitem__("RECORDINGS_RECOVERY_PROFILE_KEY", key))
+            if not result.success:
+                raise OSError("Could not persist the recording recovery identity.")
+            return key
+
     def read_minimum_snapshot_count(self) -> int:
         stored = config.user_config.get(self._MINIMUM_SNAPSHOT_COUNT_KEY)
         try:

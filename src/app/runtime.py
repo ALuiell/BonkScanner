@@ -219,9 +219,11 @@ class AppRuntime:
         )
 
     def _refresh_tick(self):
-        self.player_stats_refresh.tick()
-        if self.vod_library is not None:
-            self.vod_library.ensure_failed_recovery()
+        try:
+            self.player_stats_refresh.tick()
+        finally:
+            if self.vod_library is not None:
+                self.vod_library.ensure_failed_recovery()
 
     def create_vod_library(
         self,

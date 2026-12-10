@@ -34,7 +34,7 @@ def verify_archive(exe, source_media):
         "infra.vod_storage", "ui.tabs.player_stats.recordings",
         "ui.tabs.compare_runs.timeline",
         "app.player_sample_worker", "infra.restartable_worker",
-        "infra.recording_recovery",
+        "infra.recording_recovery", "infra.recording_disk",
     )
     missing = [name for name in required if name not in modules]
     if missing:

@@ -122,6 +122,7 @@ class UiUpdateThrottle:
         self._pending: Callable[[], None] | None = None
         self._timer_armed = False
         self._timer_generation = 0
+        self._scheduling_generation = None
 
     @property
     def has_pending(self) -> bool:
@@ -142,11 +143,7 @@ class UiUpdateThrottle:
 
         self._pending = callback
         if not self._timer_armed:
-            self._timer_armed = True
-            remaining = self._interval - (now - self._last_run)
-            self._timer_generation += 1
-            generation = self._timer_generation
-            self._schedule(max(remaining * 1000.0, 1.0), lambda: self._on_timeout(generation))
+            self._arm_timer(self._interval - (now - self._last_run))
         return False
 
     def flush(self) -> bool:
@@ -172,9 +169,31 @@ class UiUpdateThrottle:
         """Release callbacks that may still hold the deleted widget wrapper."""
         self.cancel()
 
+    def _arm_timer(self, remaining):
+        self._timer_armed = True
+        self._timer_generation += 1
+        generation = self._timer_generation
+        prior = self._scheduling_generation
+        self._scheduling_generation = generation
+        try:
+            self._schedule(max(remaining * 1000.0, 1.0), lambda: self._on_timeout(generation))
+        except Exception:
+            self._timer_armed = False
+            raise
+        finally:
+            self._scheduling_generation = prior
+
     def _on_timeout(self, generation: int) -> None:
         if generation != self._timer_generation:
             return
+        # Qt's coarse timer can wake early. Re-arm against the monotonic
+        # deadline instead of rendering before the minimum interval.
+        # Explicit inline fallback (no event loop) must not recurse.
+        if self._pending is not None and self._last_run is not None:
+            remaining = self._interval - (self._clock() - self._last_run)
+            if remaining > 1e-9 and self._scheduling_generation != generation:
+                self._arm_timer(remaining)
+                return
         self.flush()
 
     def _run(self, callback: Callable[[], None]) -> None:

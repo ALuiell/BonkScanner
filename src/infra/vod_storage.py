@@ -359,6 +359,8 @@ class VodRecorder:
         write_in_background: bool = False,
         recovery_store=None,
         recovery_warning: str | None = None,
+        isolate_primary: bool = False,
+        primary_writer=None,
     ) -> None:
         self.vods_dir = vods_dir or RECORDINGS_DIR
         self.interval_seconds = interval_seconds
@@ -392,6 +394,11 @@ class VodRecorder:
         self._recovery_id = None
         self._recovery_setup_warning = recovery_warning
         self._recovery_warning = recovery_warning
+        if isolate_primary and primary_writer is None:
+            from infra.recording_disk import PrimaryRecordingWriter
+            primary_writer = PrimaryRecordingWriter(self.vods_dir)
+        self._primary_writer = primary_writer
+        self._primary_stop_deadline = None
 
     @property
     def recovery_warning(self):
@@ -456,6 +463,7 @@ class VodRecorder:
         def abort():
             job.result()
             self._final_duration_seconds = self.elapsed_seconds()
+            self._primary_stop_deadline = time.monotonic() + 20.0
             return self._finish_stop()
         self._stop_job = self._writer_executor().submit(abort)
         return self._stop_job
@@ -465,12 +473,16 @@ class VodRecorder:
         self._journal = None
         self._recovery_id = uuid4().hex if self.recovery_store is not None else None
         self._recovery_warning = self._recovery_setup_warning
-        from infra.data_storage import require_profile_write
-        require_profile_write(self.vods_dir)
-        self.vods_dir.mkdir(parents=True, exist_ok=True)
+        self._primary_stop_deadline = None
         created_at = datetime.now().replace(microsecond=0)
         file_stem = created_at.strftime("%Y-%m-%d_%H-%M-%S")
-        self.path = _unique_path(self.vods_dir / f"{file_stem}.jsonl")
+        if self._primary_writer is None:
+            from infra.data_storage import require_profile_write
+            require_profile_write(self.vods_dir)
+            self.vods_dir.mkdir(parents=True, exist_ok=True)
+            self.path = _unique_path(self.vods_dir / f"{file_stem}.jsonl")
+        else:
+            self.path = None
         default_prefix = str(character_name).strip() if character_name else "Run"
         self._uses_automatic_name = not bool(name)
         self._automatic_name_prefix = default_prefix
@@ -501,9 +513,13 @@ class VodRecorder:
             metadata["recovery_id"] = self._recovery_id
         created_file = False
         try:
-            self._file = self.path.open("x", encoding="utf-8", newline="\n")
-            created_file = True
-            self._write_record(metadata, flush=True)
+            if self._primary_writer is None:
+                self._file = self.path.open("x", encoding="utf-8", newline="\n")
+                created_file = True
+                self._write_record(metadata, flush=True)
+            else:
+                self.path = self._primary_writer.open(file_stem, _dumps_record(metadata))
+                self._file = self._primary_writer
             if self.recovery_store is not None:
                 try:
                     self._journal = self.recovery_store.begin(
@@ -517,6 +533,11 @@ class VodRecorder:
                     opened_file.close()
                 except Exception:
                     pass
+            if self._primary_writer is not None:
+                try:
+                    self._primary_writer.close()
+                except Exception:
+                    pass  # Preserve original error; next open checks custody.
             failed_path, self.path = self.path, None
             if failed_path is not None and created_file:
                 try:
@@ -566,6 +587,7 @@ class VodRecorder:
             return self.begin_stop_after_start()
         if self._stop_job is None:
             self._final_duration_seconds = self.elapsed_seconds()
+            self._primary_stop_deadline = time.monotonic() + 20.0
             was_recording = self.is_recording
             self.is_recording = False
             try:
@@ -573,6 +595,7 @@ class VodRecorder:
             except Exception:
                 self.is_recording = was_recording
                 self._final_duration_seconds = None
+                self._primary_stop_deadline = None
                 raise
         return self._stop_job
 
@@ -591,6 +614,8 @@ class VodRecorder:
 
     def _finish_primary(self) -> str:
         self.is_recording = False
+        if self._primary_writer is not None:
+            return self._finish_isolated_primary()
         status = "kept"
         if self._file is not None:
             stop_error = None
@@ -641,6 +666,32 @@ class VodRecorder:
             # so the existing log line and its test stay true.
             status = "deleted_empty" if self.snapshot_count == 0 else "deleted_short"
         return status
+
+    def _finish_isolated_primary(self):
+        writer = self._primary_writer
+        try:
+            self._raise_write_error()
+            if self._file is None:
+                raise OSError("Primary recording has no confirmed owner.")
+            if self._final_duration_seconds is None:
+                self._final_duration_seconds = self.elapsed_seconds()
+            if (self._uses_automatic_name and self._created_at is not None
+                    and self._max_mob_kills is not None):
+                self.name = _automatic_vod_name(
+                    self._automatic_name_prefix, self._created_at, self._max_mob_kills)
+            discard = self.snapshot_count < minimum_snapshot_count(self._settings)
+            writer.finish(_dumps_record({
+                "type": "summary", "name": self.name,
+                "duration_seconds": self._final_duration_seconds,
+                "snapshot_count": self.snapshot_count, "mob_kills": self._max_mob_kills,
+            }), discard, deadline=self._primary_stop_deadline)
+            if discard:
+                clear_vod_metadata_cache()
+                return "deleted_empty" if self.snapshot_count == 0 else "deleted_short"
+            return "kept"
+        finally:
+            self._file = None
+            writer.close()
 
     def close(self) -> None:
         if self._writer is not None:
@@ -698,7 +749,7 @@ class VodRecorder:
         if self.path is None or self._created_at is None:
             raise RuntimeError("VOD recorder has not been started.")
         return VodMetadata(
-            path=self.path.resolve(),
+            path=self.path.absolute(),
             name=self.name,
             created_at=self._created_at.isoformat(),
             interval_seconds=self.interval_seconds,
@@ -823,6 +874,8 @@ class VodRecorder:
 
         def write():
             try:
+                if self._primary_writer is not None:
+                    self._raise_write_error()
                 self._write_record(make_record(), flush=flush)
             except Exception as exc:
                 if self._write_error is None:
@@ -841,6 +894,10 @@ class VodRecorder:
     def _write_record(self, record: dict[str, Any], *, flush: bool = False) -> None:
         if self._file is None:
             raise RuntimeError("VOD recorder file is not open.")
+        if self._primary_writer is not None:
+            self._primary_writer.append(_dumps_record(record), flush,
+                                        deadline=self._primary_stop_deadline)
+            return
         self._file.write(_dumps_record(record))
         self._file.write("\n")
         if flush:

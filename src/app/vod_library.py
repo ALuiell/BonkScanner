@@ -67,6 +67,7 @@ window) is a fact about the caller rather than a ``getattr`` that quietly went
 from __future__ import annotations
 
 from pathlib import Path
+import os
 import threading
 import time
 from weakref import WeakValueDictionary
@@ -253,6 +254,13 @@ class VodLibrary:
         if refresh_index is None:
             refresh_index = lambda: _refresh_vod_metadata_index(self._settings)
         self._index = tuple(load_cached())
+        self._recovered_index = ()
+        self._combined_cache = None
+        self._delivery_lock = threading.Lock()
+        self._completed = {}
+        self._recovery_thread = None
+        self._recovering = False
+        self._recovery_generation = 0
         self._active_feed = active_recording_feed
         self._active_state: ActiveRecordingState | None = None
         self._feed_token: int | None = None
@@ -285,20 +293,37 @@ class VodLibrary:
         states = {entry.path: entry for entry in failed}
         if state is not None and state.status not in {DISCARDED, FINALIZE_FAILED}:
             states[state.path] = state
+        combined = self._combined_index()
         if not states:
-            return self._index
+            return combined
         result = []
-        for metadata in self._index:
-            current = states.pop(Path(metadata.path).resolve(), None)
+        for metadata in combined:
+            current = states.pop(self._path_key(metadata.path), None)
             result.append(current.metadata if current is not None else metadata)
         return (*[entry.metadata for entry in states.values()], *result)
+
+    def _combined_index(self):
+        if not self._recovered_index:
+            return self._index
+        cached = self._combined_cache
+        if cached is not None and cached[0] is self._index and cached[1] is self._recovered_index:
+            return cached[2]
+        entries = {self._path_key(entry.path): entry for entry in self._index}
+        entries.update((self._path_key(entry.path), entry) for entry in self._recovered_index)
+        combined = tuple(sorted(entries.values(), key=lambda entry: entry.created_at, reverse=True))
+        self._combined_cache = (self._index, self._recovered_index, combined)
+        return combined
+
+    @staticmethod
+    def _path_key(path):
+        return Path(os.path.abspath(path))
 
     @property
     def active_state(self) -> ActiveRecordingState | None:
         return self._active_state
 
     def state_for(self, path) -> ActiveRecordingState | None:
-        key = Path(path).resolve()
+        key = self._path_key(path)
         if self._active_feed is not None:
             failed = self._active_feed.state_for(key)
             if failed is not None and failed.status == FINALIZE_FAILED:
@@ -318,7 +343,7 @@ class VodLibrary:
         return bool(
             state is not None
             and state.status == RECORDING
-            and state.path == Path(path).resolve()
+            and state.path == self._path_key(path)
         )
 
     def subscribe(
@@ -402,7 +427,8 @@ class VodLibrary:
                 self._last_recovery_attempts.pop(failed.path, None)
 
     def ensure_failed_recovery(self) -> None:
-        # The regular runtime tick calls this even with both library tabs hidden.
+        """Independent recovery lane, driven even while primary indexing stalls."""
+        self.poll_completed()
         if self._disposed or not self._recover_failed_on_refresh:
             return
         failed = self._active_feed is not None and bool(self._active_feed.failed_states())
@@ -410,169 +436,211 @@ class VodLibrary:
             self._next_recovery_poll = 0.0
             return
         now = time.monotonic()
-        if self._refreshing or now < self._next_recovery_poll:
+        if self._recovering or now < self._next_recovery_poll:
             return
         self._next_recovery_poll = now + 30.0
-        self.ensure_refresh()
+        self._start_recovery()
+
+    def _start_recovery(self, *, force=False):
+        if self._recovering or (self._disposed and not force):
+            return
+        self._recovering = True
+        self._recovery_generation += 1
+        generation = self._recovery_generation
+
+        def work():
+            from infra.crash_journal import log_runtime_event
+            recovered = None
+            try:
+                self._recover_failed_records(force=force)
+                if self._recovery_store is not None and not force:
+                    try:
+                        self._recovery_store.recover_pending()
+                        self._recovery_poll_needed = self._recovery_store.pending_exists()
+                    except PermissionError:
+                        self._recovery_poll_needed = False
+                    except Exception as exc:
+                        self._recovery_poll_needed = True
+                        log_runtime_event("recording.recovery_scan_failed", error=type(exc).__name__)
+                    recovered = tuple(vod_storage.list_vods(self._recovery_store.root))
+            except Exception as exc:
+                self._recovery_poll_needed = True
+                log_runtime_event("recording.recovery_lane_failed", error=type(exc).__name__)
+            finally:
+                if force or self._disposed:
+                    self._recovering = False
+                else:
+                    self._post_completion("recovery", generation, recovered, None)
+
+        try:
+            self._recovery_thread = threading.Thread(target=work, name="vod-recovery", daemon=True)
+            self._recovery_thread.start()
+        except Exception as exc:
+            self._recovery_thread = None
+            self._recovering = False
+            self._notify_failed(exc)
 
     def ensure_refresh(self) -> None:
-        """Start a metadata refresh unless one is already in flight.
-
-        Called from both tabs' list repaints, so it is entered far more often
-        than it does anything. The in-flight guard is what makes that cheap --
-        and, because the repaint that follows a completed refresh calls straight
-        back in here, it is also what stops the cycle from recursing.
-        """
+        """Start a primary metadata refresh, never owning the recovery lane."""
+        self.poll_completed()
         if self._disposed or self._refreshing:
             return
         self._refreshing = True
         self._refresh_generation += 1
         generation = self._refresh_generation
+        # Recovery is also needed when the user opens the library, including
+        # after a successful primary index scan removed a failed live revision.
+        if self._recover_failed_on_refresh and self._recovery_store is not None:
+            self._recovery_poll_needed = True
+        self.ensure_failed_recovery()
 
-        def work() -> None:
-            self._recover_failed_records()
-            recovered_vods = ()
-            if self._recovery_store is not None:
-                from infra.crash_journal import log_runtime_event
-                try:
-                    self._recovery_store.recover_pending()
-                    self._recovery_poll_needed = self._recovery_store.pending_exists()
-                except PermissionError:
-                    # A second read-only window may browse published recovery
-                    # files but cannot promote or delete any pending journal.
-                    self._recovery_poll_needed = False
-                except Exception as exc:
-                    self._recovery_poll_needed = True
-                    log_runtime_event("recording.recovery_scan_failed", error=type(exc).__name__)
-                try:
-                    recovered_vods = tuple(vod_storage.list_vods(self._recovery_store.root))
-                except Exception as exc:
-                    log_runtime_event("recording.recovery_list_failed", error=type(exc).__name__)
+        def work():
             try:
                 vods = self._refresh_index()
                 error = None
-            except Exception as exc:  # noqa: BLE001 -- reported to the tab
-                # A failed primary index must not hide a durable recovery.
-                vods = self._index if recovered_vods else []
-                error = exc
-            if recovered_vods:
-                entries = {entry.path.resolve(): entry for entry in vods}
-                entries.update((entry.path.resolve(), entry) for entry in recovered_vods)
-                vods = sorted(entries.values(), key=lambda entry: entry.created_at, reverse=True)
-                error = None
-
-            def apply_result() -> None:
-                if self._disposed or generation != self._refresh_generation:
-                    return
-                callback_error = None
-                try:
-                    if error is not None:
-                        self._notify_failed(error)
-                        return
-                    before = self.index
-                    self._index = tuple(vods)
-                    state = self._active_state
-                    if (state is not None and state.status == FINALIZE_FAILED
-                            and self._active_feed is not None
-                            and self._active_feed.state_for(state.path) is None):
-                        self._active_state = None
-                        state = None
-                    if state is not None and state.status == FINALIZED:
-                        if any(
-                            Path(vod.path).resolve() == state.path
-                            for vod in self._index
-                        ):
-                            self._active_state = None
-                    if self.index == before:
-                        return
-                    subscribers = tuple(self._subscribers)
-                    # Keep the two-phase contract even if one tab has already
-                    # failed or been disposed: every cache is invalidated
-                    # before any surviving view is repainted.
-                    for invalidate, _, _ in subscribers:
-                        try:
-                            invalidate()
-                        except Exception as exc:  # noqa: BLE001 -- Qt boundary
-                            callback_error = callback_error or exc
-                    for _, repaint, _ in subscribers:
-                        try:
-                            repaint()
-                        except Exception as exc:  # noqa: BLE001 -- Qt boundary
-                            callback_error = callback_error or exc
-                    if callback_error is not None:
-                        self._notify_failed(callback_error)
-                finally:
-                    # A subscriber exception must not permanently latch the
-                    # in-flight guard and disable every future library refresh.
-                    self._refreshing = False
-
-            if self._disposed:
-                self._refreshing = False
-                return
-            try:
-                scheduled = self._marshal(apply_result)
-            except Exception:
-                scheduled = False
-            if not scheduled:
-                # The UI invoker can disappear between the worker finishing
-                # and its result being posted. There is no safe thread-hop for
-                # listeners then, but the guard must still be released so a
-                # live/replaced invoker can retry later.
-                self._refreshing = False
+            except Exception as exc:
+                vods, error = (), exc
+            self._post_completion("index", generation, vods, error)
 
         try:
-            thread = threading.Thread(
-                target=work, name="vod-metadata-index", daemon=True
-            )
-            self._thread = thread
-            thread.start()
+            self._thread = threading.Thread(target=work, name="vod-metadata-index", daemon=True)
+            self._thread.start()
         except Exception as exc:
             self._thread = None
             self._refreshing = False
             self._notify_failed(exc)
 
-    def shutdown(self, deadline) -> tuple[str, ...]:
-        """Dispose callbacks and wait for the single metadata worker."""
-
+    def _post_completion(self, lane, generation, result, error):
         if self._disposed:
-            thread = self._thread
+            return
+        item = (generation, result, error)
+        with self._delivery_lock:
+            self._completed[lane] = item
+        try:
+            accepted = self._marshal(lambda: self._apply_completion(lane, item))
+        except Exception:
+            accepted = False
+        if not accepted:
+            # Keep the previous explicit-rejection behavior. The GUI tick can
+            # still take the completed result; no worker-thread UI mutation.
+            with self._delivery_lock:
+                if self._completed.get(lane) is item:
+                    if lane == "index":
+                        self._refreshing = False
+                    else:
+                        self._recovering = False
+
+    def poll_completed(self):
+        """GUI-thread fallback for accepted-but-lost completion callbacks."""
+        if self._disposed:
+            return
+        with self._delivery_lock:
+            ready = tuple(self._completed.items())
+        for lane, item in ready:
+            self._apply_completion(lane, item)
+
+    def _apply_completion(self, lane, item):
+        with self._delivery_lock:
+            if self._completed.get(lane) is not item:
+                return
+            del self._completed[lane]
+        generation, result, error = item
+        expected = self._refresh_generation if lane == "index" else self._recovery_generation
+        if self._disposed or generation != expected:
+            return
+        # Keep the guard through subscriber callbacks; repaint may request
+        # another refresh and must not recursively launch it.
+        if lane == "index":
+            self._refreshing = True
         else:
+            self._recovering = True
+        try:
+            if error is not None:
+                self._notify_failed(error)
+                return
+            before = self.index
+            if lane == "index":
+                self._index = tuple(result)
+            elif result is not None:
+                self._recovered_index = tuple(result)
+            state = self._active_state
+            if (state is not None and state.status == FINALIZE_FAILED
+                    and self._active_feed is not None
+                    and self._active_feed.state_for(state.path) is None):
+                self._active_state = None
+            elif state is not None and state.status == FINALIZED and any(
+                    self._path_key(vod.path) == state.path for vod in self._index):
+                self._active_state = None
+            if self.index == before:
+                return
+            subscribers = tuple(self._subscribers)
+            callback_error = None
+            for invalidate, _, _ in subscribers:
+                try:
+                    invalidate()
+                except Exception as exc:
+                    callback_error = callback_error or exc
+            for _, repaint, _ in subscribers:
+                try:
+                    repaint()
+                except Exception as exc:
+                    callback_error = callback_error or exc
+            if callback_error is not None:
+                self._notify_failed(callback_error)
+        finally:
+            if lane == "index":
+                self._refreshing = False
+            else:
+                self._recovering = False
+
+    def shutdown(self, deadline) -> tuple[str, ...]:
+        """Dispose callbacks and allow recovery even if primary index is stuck."""
+        if not self._disposed:
             self._disposed = True
             self._refresh_generation += 1
+            self._recovery_generation += 1
             if self._feed_token is not None and self._active_feed is not None:
                 self._active_feed.unsubscribe(self._feed_token)
                 self._feed_token = None
             self._subscribers.clear()
             self._failure_listeners.clear()
-            thread = self._thread
-        is_alive = getattr(thread, "is_alive", None)
-        if thread is not None and callable(is_alive) and is_alive():
-            join = getattr(thread, "join", None)
-            if callable(join):
-                join(timeout=deadline.remaining_seconds())
-        self._refreshing = False
-        if thread is not None and callable(is_alive) and is_alive():
-            return ("vod-metadata-index",)
-        self._thread = None
-        # A recorder can fail during close, after the UI dispatcher has been
-        # disabled. Give that sole in-memory revision a final bounded attempt.
-        if (self._recover_failed_on_refresh and not self._shutdown_recovery_attempted
-                and self._active_feed is not None and self._active_feed.failed_states()
-                and not deadline.expired()):
-            self._shutdown_recovery_attempted = True
-            recovery = threading.Thread(target=lambda: self._recover_failed_records(force=True),
-                                        name="vod-shutdown-recovery", daemon=True)
-            self._thread = recovery
-            try:
-                recovery.start()
-            except Exception:
-                self._thread = None
-                return ()
+            with self._delivery_lock:
+                self._completed.clear()
+
+        def alive(thread):
+            return thread is not None and callable(getattr(thread, "is_alive", None)) and thread.is_alive()
+
+        pending = []
+        recovery = self._recovery_thread
+        if alive(recovery):
             recovery.join(timeout=deadline.remaining_seconds())
-            if recovery.is_alive():
-                return ("vod-failed-recovery",)
+        if alive(recovery):
+            pending.append("vod-failed-recovery")
+        else:
+            self._recovery_thread = None
+            self._recovering = False
+            if (self._recover_failed_on_refresh and not self._shutdown_recovery_attempted
+                    and self._active_feed is not None and self._active_feed.failed_states()
+                    and not deadline.expired()):
+                self._shutdown_recovery_attempted = True
+                self._start_recovery(force=True)
+                recovery = self._recovery_thread
+                if alive(recovery):
+                    recovery.join(timeout=deadline.remaining_seconds())
+                if alive(recovery):
+                    pending.append("vod-failed-recovery")
+                else:
+                    self._recovery_thread = None
+
+        thread = self._thread
+        if alive(thread):
+            thread.join(timeout=deadline.remaining_seconds())
+        if alive(thread):
+            pending.append("vod-metadata-index")
+        else:
             self._thread = None
-        return ()
+        self._refreshing = False
+        return tuple(pending)
 
     def _marshal(self, callback: Callable[[], None]) -> bool:
         schedule = self._schedule
@@ -613,4 +681,8 @@ class VodLibrary:
             if callback_error is not None:
                 self._notify_failed(callback_error)
         if state.status in {FINALIZED, DISCARDED, FINALIZE_FAILED}:
+            if self._recover_failed_on_refresh:
+                self._recovery_poll_needed = self._recovery_store is not None
+                self._next_recovery_poll = 0.0
+                self.ensure_failed_recovery()
             self.ensure_refresh()

@@ -27,11 +27,11 @@ class WorkerDeadlineExceeded(WorkerProcessError, TimeoutError):
     """The child did not respond within the request's deadline."""
 
 
-def _child_main(connection, factory):
+def _child_main(connection, factory, max_request):
     backend = None
     try:
         while True:
-            packet = pickle.loads(connection.recv_bytes(maxlength=_MAX_REQUEST))
+            packet = pickle.loads(connection.recv_bytes(maxlength=max_request))
             if packet is None:
                 break
             request_id, args = packet
@@ -96,17 +96,22 @@ class _Child:
     replies: Queue
     reader: threading.Thread | None = None
     retiring: bool = False
+    sender: threading.Thread | None = None
 
 
 class RestartableProcessWorker:
     """One request at a time; deadline includes spawn and reply delivery."""
 
-    def __init__(self, factory, *, timeout_seconds=20.0, name="background-worker"):
+    def __init__(self, factory, *, timeout_seconds=20.0, name="background-worker",
+                 max_request_bytes=_MAX_REQUEST):
         self._factory = factory
         self._timeout = float(timeout_seconds)
         if self._timeout <= 0:
             raise ValueError("A positive worker deadline is required.")
         self._name = name
+        self._max_request = int(max_request_bytes)
+        if not 0 < self._max_request <= _MAX_REPLY:
+            raise ValueError("Invalid worker request size limit.")
         self._context = multiprocessing.get_context("spawn")
         self._requests = Queue(maxsize=1)
         self._lock = threading.Lock()
@@ -126,7 +131,7 @@ class RestartableProcessWorker:
                 raise WorkerProcessError("A worker request is already outstanding.")
             self._serial += 1
             packet = pickle.dumps((self._serial, args), protocol=5)
-            if len(packet) > _MAX_REQUEST:
+            if len(packet) > self._max_request:
                 raise ValueError("Worker request exceeds the IPC limit.")
             job = Future()
             self._pending = job
@@ -141,7 +146,7 @@ class RestartableProcessWorker:
     def _spawn(self):
         parent, child = self._context.Pipe(duplex=True)
         job = None
-        process = self._context.Process(target=_child_main, args=(child, self._factory),
+        process = self._context.Process(target=_child_main, args=(child, self._factory, self._max_request),
                                         daemon=True, name=self._name)
         started = False
         try:
@@ -176,7 +181,7 @@ class RestartableProcessWorker:
             return
         child.retiring = True
         process = child.process
-        if graceful and process.is_alive():
+        if graceful and process.is_alive() and not (child.sender and child.sender.is_alive()):
             try:
                 child.connection.send_bytes(pickle.dumps(None, protocol=5))
             except (OSError, EOFError):
@@ -203,6 +208,10 @@ class RestartableProcessWorker:
         if child.job is not None:
             child.job.Close()
             child.job = None
+        if child.sender is not None:
+            child.sender.join(timeout=.25)
+            if child.sender.is_alive():
+                raise WorkerProcessError("Previous worker IPC sender did not exit.")
         child.connection.close()
         if child.reader is not None:
             child.reader.join(timeout=.25)
@@ -227,8 +236,19 @@ class RestartableProcessWorker:
                 raise WorkerProcessError("Worker is closing.")
             if time.monotonic() >= deadline:
                 raise WorkerDeadlineExceeded("Worker startup exceeded its deadline.")
-            child.connection.send_bytes(packet)
+            # Sending a large request to a child that is not reading can
+            # block too. Keep the supervisor's deadline independent of IPC.
+            send_errors = []
+            def send():
+                try:
+                    child.connection.send_bytes(packet)
+                except Exception as exc:
+                    send_errors.append(exc)
+            child.sender = threading.Thread(target=send, name=self._name + "-send", daemon=True)
+            child.sender.start()
             while True:
+                if send_errors:
+                    raise WorkerProcessError("Background request IPC failed.") from send_errors[0]
                 if self._stop.is_set():
                     raise WorkerProcessError("Worker is closing.")
                 remaining = deadline - time.monotonic()
@@ -245,6 +265,10 @@ class RestartableProcessWorker:
                 reply_id, status, value = response
                 if reply_id != request_id or status not in ("ok", "error"):
                     raise WorkerProcessError("Unexpected background result.")
+                child.sender.join(timeout=.25)
+                if child.sender.is_alive():
+                    raise WorkerProcessError("Background request did not finish sending.")
+                child.sender = None
                 break
         except BaseException:
             self._retire()

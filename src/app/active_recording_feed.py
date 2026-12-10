@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from pathlib import Path
+import os
 import threading
 from typing import Any, Callable, Sequence
 from app.snapshot_history import SnapshotHistory
@@ -56,7 +57,9 @@ class ActiveRecordingFeed:
 
     @staticmethod
     def _key(path: Path | str) -> Path:
-        return Path(path).resolve()
+        # Published recorder paths are already canonical. Looking up the
+        # failed path must not depend on filesystem resolution on that volume.
+        return Path(os.path.abspath(path))
 
     @property
     def active_state(self) -> ActiveRecordingState | None:

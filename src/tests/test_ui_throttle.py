@@ -74,13 +74,14 @@ class UiUpdateThrottleTests(unittest.TestCase):
 
     def test_queued_callback_is_the_latest_one_and_arms_one_timer(self) -> None:
         """Frames the user has already scrubbed past are never rendered."""
-        throttle, _clock, scheduler = build_throttle()
+        throttle, clock, scheduler = build_throttle()
         runs = []
         throttle.request(lambda: runs.append("a"))
         for label in ("b", "c", "d"):
             throttle.request(lambda label=label: runs.append(label))
 
         self.assertEqual(1, len(scheduler.queued), "one timer for the whole burst")
+        clock.advance(.1)
         scheduler.fire()
 
         self.assertEqual(["a", "d"], runs)
@@ -134,6 +135,22 @@ class UiUpdateThrottleTests(unittest.TestCase):
         clock.advance(.08)
         scheduler.fire()
         self.assertAlmostEqual(runs[-1] - runs[-2], .1)
+
+    def test_early_timer_rearms_until_monotonic_deadline(self):
+        throttle, clock, scheduler = build_throttle()
+        runs = []
+        throttle.request(lambda: runs.append(clock()))
+        clock.advance(.02)
+        throttle.request(lambda: runs.append(clock()))
+        clock.advance(.075)
+        scheduler.fire()
+        self.assertEqual(runs, [0.])
+        self.assertTrue(throttle.has_pending)
+        self.assertEqual(len(scheduler.queued), 1)
+        clock.advance(.005)
+        scheduler.fire()
+        self.assertAlmostEqual(runs[-1], .1)
+        self.assertFalse(throttle.has_pending)
 
     def test_cancel_drops_the_queued_callback(self) -> None:
         """For frames made meaningless, not merely stale -- see the tab callers."""

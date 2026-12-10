@@ -136,6 +136,8 @@ _context_lock = threading.RLock()
 _context: StorageContext | None = None
 _active_lock: _ProcessFileLock | None = None
 _profile_recovery_root: tuple[str, str, str] | None = None
+_profile_recovery_lock: _ProcessFileLock | None = None
+_recovery_owner_guard = threading.Lock()
 
 
 def _utc_now() -> str:
@@ -1141,6 +1143,59 @@ def _registered_recovery(path: str | Path, primary=None) -> bool:
                 and (primary is None or _lexical_path(primary) == entry[1]))
 
 
+def require_recording_primary_owner(directory: Path) -> None:
+    """Authorize the fixed primary directory without probing a stalled disk.
+
+    The isolated file owner checks the directory and linked paths itself.
+    This is not an alternate profile acquisition path.
+    """
+    context = _context
+    if (context is None or context.read_only or _active_lock is None
+            or _lexical_path(_active_lock.path.parent) != _lexical_path(context.data_dir)
+            or _lexical_path(directory) != _lexical_path(context.data_dir / "stats_recordings")):
+        raise PermissionError("Open the selected writable recording profile first.")
+
+
+def _validate_recovery_destination(target: Path, context: StorageContext) -> None:
+    _storage_path(target)
+    profile = _lexical_path(context.data_dir)
+    for parent in (target, *target.parents):
+        if _lexical_path(parent) != profile and (parent / DATA_LOCK_NAME).is_file():
+            raise PermissionError("Recovery destination belongs to another BonkScanner profile.")
+
+
+def acquire_profile_recovery_lock(primary: Path, root: Path) -> None:
+    """A migrated/copied profile must not share an active journal owner.
+
+    Called only on backup I/O lanes. Hold the second lock for process lifetime;
+    an old installation with the same migrated key cannot recover a live file.
+    """
+    global _profile_recovery_lock
+    if not _registered_recovery(root, primary):
+        return
+    require_recording_primary_owner(primary)
+    with _recovery_owner_guard:
+        lock_path = Path(root) / ".recording-recovery.lock"
+        lock = _profile_recovery_lock
+        if lock is not None:
+            if _lexical_path(lock.path) == _lexical_path(lock_path) and lock._acquired:
+                return
+            raise PermissionError("Another recovery destination is already owned.")
+        context = _context
+        _validate_recovery_destination(Path(root).absolute(), context)
+        lock = _ProcessFileLock(lock_path)
+        if not lock.acquire():
+            raise PermissionError("The recording recovery directory is in use.")
+        try:
+            require_recording_primary_owner(primary)
+            if not _registered_recovery(root, primary):
+                raise PermissionError("Recording recovery ownership changed.")
+        except Exception:
+            lock.release()
+            raise
+        _profile_recovery_lock = lock
+
+
 def require_recording_recovery_write(primary: Path, destination: Path) -> None:
     # The selected profile's already-held lock is sufficient for its bound
     # recovery directory; do not probe the failed primary volume again.
@@ -1158,17 +1213,13 @@ def profile_write_error(path: str | Path) -> str:
             return context.read_only_reason or "This profile is open read-only."
         if _active_lock is None or _lexical_path(_active_lock.path.parent) != _lexical_path(context.data_dir):
             return "Load the profile through BonkScanner before saving recovery data."
-        # Validate only the backup destination, never probe the failed primary
-        # volume. A configured location must not cross a reparse point or
-        # allow a writer to modify another managed profile.
+        lock = _profile_recovery_lock
+        if (lock is None or not lock._acquired
+                or _lexical_path(lock.path.parent) != _profile_recovery_root[2]):
+            return "The recovery directory has no confirmed owner."
+        # Validate only the backup destination, never the failed primary.
         try:
-            _storage_path(target)
-            profile = _lexical_path(context.data_dir)
-            for parent in (target, *target.parents):
-                if _lexical_path(parent) == profile:
-                    continue
-                if (parent / DATA_LOCK_NAME).is_file():
-                    return "Recovery destination belongs to another BonkScanner profile."
+            _validate_recovery_destination(target, context)
         except (OSError, StorageError) as exc:
             return f"Recovery destination is unavailable: {exc}"
         return ""
@@ -1508,9 +1559,14 @@ def release_storage_lock() -> None:
 
 
 def _reset_for_tests() -> None:
-    global _context
+    global _context, _profile_recovery_root, _profile_recovery_lock
     release_storage_lock()
+    with _recovery_owner_guard:
+        recovery_lock, _profile_recovery_lock = _profile_recovery_lock, None
+        if recovery_lock is not None:
+            recovery_lock.release()
     with _context_lock:
+        _profile_recovery_root = None
         _context = None
 
 

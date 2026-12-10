@@ -121,7 +121,8 @@ class AppCoordinator:
         try:
             from infra.data_storage import register_profile_recovery_directory
             recovery_root = recovery_directory(
-                RECORDINGS_DIR, self.recording_settings.read_recovery_directory())
+                RECORDINGS_DIR, self.recording_settings.read_recovery_directory(),
+                profile_key=self.recording_settings.recovery_profile_key(RECORDINGS_DIR))
             register_profile_recovery_directory(RECORDINGS_DIR, recovery_root)
             recovery_store = RecordingRecoveryStore(RECORDINGS_DIR, recovery_root)
         except Exception as exc:
@@ -130,6 +131,7 @@ class AppCoordinator:
             interval_seconds=vod_interval_seconds,
             settings=self.recording_settings,
             write_in_background=True,
+            isolate_primary=True,
             recovery_store=recovery_store,
             recovery_warning=recovery_warning,
         )

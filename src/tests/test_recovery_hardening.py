@@ -248,20 +248,26 @@ def test_recovery_destination_requires_the_owning_profile_lock(tmp_path):
     context = storage.StorageContext("local", profile, profile, None, None)
     lock = SimpleNamespace(path=profile / storage.DATA_LOCK_NAME)
     with patch.object(storage, "_context", context), patch.object(storage, "_active_lock", lock), patch.object(
-            storage, "_profile_recovery_root", None):
+            storage, "_profile_recovery_root", None), patch.object(
+            storage, "_profile_recovery_lock", None):
         storage.register_profile_recovery_directory(primary, secondary)
-        # Authorization must not resolve the unavailable primary volume.
-        with patch.object(storage, "_normalized_path", side_effect=AssertionError("primary probe")):
-            storage.require_recording_recovery_write(primary, secondary)
-            storage.require_profile_write(secondary / "recovered.jsonl")
-        with patch.object(storage, "_context", replace(context, read_only=True)):
-            with pytest.raises(PermissionError):
+        storage.acquire_profile_recovery_lock(primary, secondary)
+        recovery_lock = storage._profile_recovery_lock
+        try:
+            # Authorization must not resolve the unavailable primary volume.
+            with patch.object(storage, "_normalized_path", side_effect=AssertionError("primary probe")):
                 storage.require_recording_recovery_write(primary, secondary)
-            with pytest.raises(PermissionError):
                 storage.require_profile_write(secondary / "recovered.jsonl")
-        with patch.object(storage, "_active_lock", None):
-            with pytest.raises(PermissionError):
-                storage.require_recording_recovery_write(primary, secondary)
+            with patch.object(storage, "_context", replace(context, read_only=True)):
+                with pytest.raises(PermissionError):
+                    storage.require_recording_recovery_write(primary, secondary)
+                with pytest.raises(PermissionError):
+                    storage.require_profile_write(secondary / "recovered.jsonl")
+            with patch.object(storage, "_active_lock", None):
+                with pytest.raises(PermissionError):
+                    storage.require_recording_recovery_write(primary, secondary)
+        finally:
+            recovery_lock.release()
 
 
 def test_memory_recovery_deduplicates_only_identical_durable_prefix(tmp_path):

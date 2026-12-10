@@ -24,11 +24,20 @@ def session_id(value):
     return value if isinstance(value, str) and _SESSION.fullmatch(value) else None
 
 
-def recovery_directory(primary, configured=None):
+def recovery_profile_key(primary):
+    # Preserve the legacy path-derived directory on first upgrade, then
+    # persist this identity with the profile before any new recording.
+    normalized = os.path.normcase(os.path.normpath(os.path.abspath(primary)))
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:24]
+
+
+def recovery_directory(primary, configured=None, *, profile_key=None):
     from infra.data_storage import recommended_data_directory
 
-    primary = Path(primary).resolve()
-    key = hashlib.sha256(os.path.normcase(str(primary)).encode("utf-8")).hexdigest()[:24]
+    primary = Path(primary).absolute()
+    key = profile_key if profile_key is not None else recovery_profile_key(primary)
+    if not isinstance(key, str) or re.fullmatch(r"[0-9a-f]{24}", key) is None:
+        raise ValueError("Invalid recording recovery profile identity.")
     if configured:
         base = Path(configured).expanduser()
         if not base.is_absolute() or base == base.parent:
@@ -42,7 +51,9 @@ def recovery_directory(primary, configured=None):
 
 
 def _require_writable(primary, root):
-    from infra.data_storage import require_recording_recovery_write, _storage_path
+    from infra.data_storage import (acquire_profile_recovery_lock,
+                                     require_recording_recovery_write, _storage_path)
+    acquire_profile_recovery_lock(primary, root)
     require_recording_recovery_write(primary, root)
     _storage_path(root.absolute())
     root.mkdir(parents=True, exist_ok=True)
@@ -98,7 +109,12 @@ class RecordingJournal:
                     try:
                         make_record = self._queue.get(timeout=.05)
                     except Empty:
-                        if self._finished.is_set():
+                        # The timeout may have raced with offer() followed by
+                        # finish(). Close admission and observe an empty queue
+                        # under the same lock as those two operations.
+                        with self._lock:
+                            drained = self._finished.is_set() and self._queue.empty()
+                        if drained:
                             break
                         continue
                     payload = (self._encode(make_record()) + "\n").encode("utf-8")
@@ -178,12 +194,8 @@ class RecordingRecoveryStore:
 
     def recover_pending(self):
         """Recover orphaned complete lines without touching the active writer."""
-        from infra.data_storage import require_recording_recovery_write
         from infra.vod_storage import load_vod, _dumps_record, _loads_record
 
-        require_recording_recovery_write(self.primary, self.root)
-        if not self.root.exists():
-            return ()
         _require_writable(self.primary, self.root)
         recovered = []
         with self._recovery_lock:
