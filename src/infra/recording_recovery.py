@@ -369,17 +369,22 @@ class RecordingRecoveryStore:
         # and tolerate only that one header-field difference.
         try:
             with expected.open("rb") as left, existing.open("rb") as right:
-                lhs, rhs = decode(left.readline()), decode(right.readline())
+                left_header, right_header = left.readline(), right.readline()
+                if not left_header.endswith(b"\n") or not right_header.endswith(b"\n"):
+                    return False
+                lhs, rhs = decode(left_header), decode(right_header)
                 if "recovered_partial" not in rhs:
                     rhs["recovered_partial"] = True
                 if lhs != rhs:
                     return False
                 while True:
-                    a, b = left.read(1024 * 1024), right.read(1024 * 1024)
-                    if a != b:
-                        return False
-                    if not a:
+                    a, b = left.readline(), right.readline()
+                    if not a and not b:
                         return True
+                    if not a.endswith(b"\n") or not b.endswith(b"\n"):
+                        return False
+                    if a.removesuffix(b"\n").removesuffix(b"\r") != b.removesuffix(b"\n").removesuffix(b"\r"):
+                        return False
         except (OSError, ValueError):
             return False
 
