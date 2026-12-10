@@ -64,7 +64,17 @@ class FakeMetricTable:
 def paused_throttle(interval_ms: float = 100.0):
     """A throttle whose window has already opened and never closes on its own."""
     clock = FakeClock()
-    scheduler = FakeScheduler()
+
+    class DueScheduler(FakeScheduler):
+        def fire(self):
+            # A normal expiry advances the injected monotonic clock to the
+            # requested deadline. CR-05 separately tests genuinely early
+            # delivery; these tests exercise coalescing and cancellation.
+            delay_ms, _callback = self.queued[0]
+            clock.advance(delay_ms / 1000.0)
+            super().fire()
+
+    scheduler = DueScheduler()
     return UiUpdateThrottle(interval_ms, clock=clock, schedule=scheduler), scheduler
 
 
