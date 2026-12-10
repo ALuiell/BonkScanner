@@ -1336,5 +1336,6 @@
   "app.7c586e286c380c6e": "Finalisation de l?enregistrement?",
   "app.8ab4795f3f6c49f3": "Chronologie : finalisation de l?enregistrement?",
   "app.2265d753977124de": "Démarrage de l'enregistrement...",
-  "app.f2ff89dbe9298301": "Chronologie : démarrage de l'enregistrement..."
+  "app.f2ff89dbe9298301": "Chronologie : démarrage de l'enregistrement...",
+  "app.1b94e8278dab01a5": "Supprime les enregistrements sous ce seuil. Les enregistrements récupérés sont exclus."
 }

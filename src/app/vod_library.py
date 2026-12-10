@@ -241,21 +241,30 @@ class VodLibrary:
         schedule: Callable[[Callable[[], None]], None] | None = None,
         active_recording_feed=None,
         recovery_store=None,
+        recording_start_pending=lambda: False,
     ) -> None:
         self._settings = settings or ConfigRecordingSettings()
         if load_cached is None:
             load_cached = lambda: _load_cached_vods(self._settings)
         self._recover_failed_on_refresh = refresh_index is None
         self._last_recovery_attempts = {}
+        self._primary_recovery_thread = None
+        self._primary_recovery_requested = threading.Event()
+        self._primary_recovery_ready = threading.Event()
+        self._next_primary_recovery_poll = 0.0
+        self._backup_recovery_started = None
         self._next_recovery_poll = 0.0
         self._shutdown_recovery_attempted = False
         self._recovery_store = recovery_store
+        self._recording_start_pending = recording_start_pending
         self._recovery_poll_needed = recovery_store is not None
         if refresh_index is None:
             refresh_index = lambda: _refresh_vod_metadata_index(self._settings)
         self._index = tuple(load_cached())
         self._recovered_index = ()
         self._combined_cache = None
+        self._confirmed_duplicates = {}
+        self._reconcile_requested = False
         self._delivery_lock = threading.Lock()
         self._completed = {}
         self._recovery_thread = None
@@ -267,6 +276,7 @@ class VodLibrary:
         self._refresh_index = refresh_index
         self._schedule = schedule
         self._refreshing = False
+        self._index_refresh_started = None
         self._refresh_generation = 0
         self._disposed = False
         self._thread = None
@@ -303,15 +313,19 @@ class VodLibrary:
         return (*[entry.metadata for entry in states.values()], *result)
 
     def _combined_index(self):
-        if not self._recovered_index:
+        if not self._recovered_index and not self._confirmed_duplicates:
             return self._index
         cached = self._combined_cache
-        if cached is not None and cached[0] is self._index and cached[1] is self._recovered_index:
-            return cached[2]
+        if (cached is not None and cached[0] is self._index
+                and cached[1] is self._recovered_index and cached[2] is self._confirmed_duplicates):
+            return cached[3]
         entries = {self._path_key(entry.path): entry for entry in self._index}
         entries.update((self._path_key(entry.path), entry) for entry in self._recovered_index)
+        for copy, primary in self._confirmed_duplicates.items():
+            if self._path_key(primary) in entries:
+                entries.pop(self._path_key(copy), None)
         combined = tuple(sorted(entries.values(), key=lambda entry: entry.created_at, reverse=True))
-        self._combined_cache = (self._index, self._recovered_index, combined)
+        self._combined_cache = (self._index, self._recovered_index, self._confirmed_duplicates, combined)
         return combined
 
     @staticmethod
@@ -325,9 +339,7 @@ class VodLibrary:
     def state_for(self, path) -> ActiveRecordingState | None:
         key = self._path_key(path)
         if self._active_feed is not None:
-            failed = self._active_feed.state_for(key)
-            if failed is not None and failed.status == FINALIZE_FAILED:
-                return failed
+            return self._active_feed.state_for(key)
         state = self._active_state
         if state is not None and state.path == key and state.status != FINALIZE_FAILED:
             return state
@@ -335,11 +347,30 @@ class VodLibrary:
 
     def is_active_path(self, path) -> bool:
         """Whether storage mutations must be blocked for this in-memory path."""
+        if self._recording_start_pending():
+            return True  # The primary child may already have created its path.
         state = self.state_for(path)
         return bool(state is not None and state.status in {RECORDING, FINALIZE_FAILED})
 
+    def cleanup_protected(self, path) -> bool:
+        if self.is_active_path(path):
+            return True
+        store = self._recovery_store
+        if store is not None:
+            key = self._path_key(path)
+            root = self._path_key(store.root)
+            if key == root or root in key.parents:
+                return True
+        return False
+
+    def cleanup_candidates(self):
+        # Recovered data is deliberately excluded from bulk destruction.
+        return tuple(entry for entry in self.index
+                     if not getattr(entry, "recovered_partial", False)
+                     and not self.cleanup_protected(entry.path))
+
     def is_live_path(self, path) -> bool:
-        state = self._active_state
+        state = self.state_for(path)
         return bool(
             state is not None
             and state.status == RECORDING
@@ -420,17 +451,77 @@ class VodLibrary:
                 if self._recovery_store is None:
                     self._active_feed.recover_failed(failed.path)
                 else:
-                    self._active_feed.recover_failed(failed.path, saver=self._recovery_store.save_failed)
+                    self._active_feed.recover_failed(failed.path, saver=self._recovery_store.save_failed, lane="backup")
             except Exception as exc:
+                if self._recovery_store is not None:
+                    self._primary_recovery_requested.set()
                 log_runtime_event("recording.recovery_failed", error=type(exc).__name__)
             else:
                 self._last_recovery_attempts.pop(failed.path, None)
 
+    def _ensure_primary_recovery(self, *, force=False):
+        # One independently owned fallback per primary volume. A stuck
+        # fallback never prevents the backup lane from starting another attempt.
+        if self._recovery_store is None or self._active_feed is None:
+            return
+        if self._disposed and not force:
+            return
+        thread = self._primary_recovery_thread
+        if thread is not None and thread.is_alive():
+            return
+        failed = self._active_feed.failed_states()
+        if not failed:
+            self._primary_recovery_requested.clear()
+            return
+        now = time.monotonic()
+        backup_stalled = (self._backup_recovery_started is not None
+                          and now - self._backup_recovery_started >= 5.0)
+        if not force and (now < self._next_primary_recovery_poll
+                or not (self._primary_recovery_requested.is_set() or backup_stalled)):
+            return
+        self._next_primary_recovery_poll = now + 30.0
+
+        def work():
+            from infra.crash_journal import log_runtime_event
+            for state in failed:
+                try:
+                    self._active_feed.recover_failed(state.path, lane="primary")
+                except Exception as exc:
+                    log_runtime_event("recording.primary_recovery_failed", error=type(exc).__name__)
+                else:
+                    # A GUI-owned completion consumes this even if an older
+                    # index callback arrives later.
+                    self._primary_recovery_ready.set()
+            self._recovery_poll_needed = True
+
+        try:
+            self._primary_recovery_thread = threading.Thread(
+                target=work, name="vod-primary-recovery", daemon=True)
+            self._primary_recovery_thread.start()
+        except Exception as exc:
+            self._primary_recovery_thread = None
+            self._notify_failed(exc)
+
     def ensure_failed_recovery(self) -> None:
         """Independent recovery lane, driven even while primary indexing stalls."""
         self.poll_completed()
-        if self._disposed or not self._recover_failed_on_refresh:
+        if self._disposed:
             return
+        if (self._confirmed_duplicates and self._index_refresh_started is not None
+                and time.monotonic() - self._index_refresh_started >= 5.0):
+            # A stalled primary refresh is not evidence that a formerly
+            # verified original is still accessible. Reveal all backups.
+            self._confirmed_duplicates = {}
+            self._notify_index_changed()
+        if not self._recover_failed_on_refresh:
+            return
+        self._ensure_primary_recovery()
+        if self._primary_recovery_ready.is_set():
+            self._primary_recovery_ready.clear()
+            self._reconcile_requested = True
+        if self._reconcile_requested and not self._refreshing:
+            self._reconcile_requested = False
+            self.ensure_refresh()
         failed = self._active_feed is not None and bool(self._active_feed.failed_states())
         if not failed and not self._recovery_poll_needed:
             self._next_recovery_poll = 0.0
@@ -445,6 +536,7 @@ class VodLibrary:
         if self._recovering or (self._disposed and not force):
             return
         self._recovering = True
+        self._backup_recovery_started = time.monotonic()
         self._recovery_generation += 1
         generation = self._recovery_generation
 
@@ -467,6 +559,7 @@ class VodLibrary:
                 self._recovery_poll_needed = True
                 log_runtime_event("recording.recovery_lane_failed", error=type(exc).__name__)
             finally:
+                self._backup_recovery_started = None
                 if force or self._disposed:
                     self._recovering = False
                 else:
@@ -478,6 +571,7 @@ class VodLibrary:
         except Exception as exc:
             self._recovery_thread = None
             self._recovering = False
+            self._backup_recovery_started = None
             self._notify_failed(exc)
 
     def ensure_refresh(self) -> None:
@@ -486,6 +580,7 @@ class VodLibrary:
         if self._disposed or self._refreshing:
             return
         self._refreshing = True
+        self._index_refresh_started = time.monotonic()
         self._refresh_generation += 1
         generation = self._refresh_generation
         # Recovery is also needed when the user opens the library, including
@@ -496,11 +591,18 @@ class VodLibrary:
 
         def work():
             try:
-                vods = self._refresh_index()
+                vods = tuple(self._refresh_index())
                 error = None
+                backup = self._recovered_index
+                duplicates = {}
+                if self._recovery_store is not None:
+                    # Never read primary files on the independent recovery lane.
+                    copies = (*backup, *(v for v in vods if getattr(v, "recovered_partial", False)))
+                    duplicates = self._recovery_store.confirmed_duplicates(vods, copies)
+                payload = (vods, backup, duplicates)
             except Exception as exc:
-                vods, error = (), exc
-            self._post_completion("index", generation, vods, error)
+                payload, error = None, exc
+            self._post_completion("index", generation, payload, error)
 
         try:
             self._thread = threading.Thread(target=work, name="vod-metadata-index", daemon=True)
@@ -508,6 +610,7 @@ class VodLibrary:
         except Exception as exc:
             self._thread = None
             self._refreshing = False
+            self._index_refresh_started = None
             self._notify_failed(exc)
 
     def _post_completion(self, lane, generation, result, error):
@@ -555,14 +658,30 @@ class VodLibrary:
         else:
             self._recovering = True
         try:
+            before = self.index
             if error is not None:
                 self._notify_failed(error)
-                return
-            before = self.index
-            if lane == "index":
-                self._index = tuple(result)
+                if lane == "index":
+                    # Stale proof cannot hide a backup when the primary
+                    # index could not be refreshed.
+                    self._confirmed_duplicates = {}
+                else:
+                    return
+            elif lane == "index":
+                vods, proof_backup, duplicates = result
+                self._index = vods
+                if proof_backup is self._recovered_index:
+                    self._confirmed_duplicates = duplicates
+                    self._reconcile_requested = False
+                else:
+                    self._confirmed_duplicates = {}
+                    self._reconcile_requested = True
             elif result is not None:
-                self._recovered_index = tuple(result)
+                updated = tuple(result)
+                if updated != self._recovered_index:
+                    self._recovered_index = updated
+                    self._confirmed_duplicates = {}
+                    self._reconcile_requested = True
             state = self._active_state
             if (state is not None and state.status == FINALIZE_FAILED
                     and self._active_feed is not None
@@ -573,25 +692,29 @@ class VodLibrary:
                 self._active_state = None
             if self.index == before:
                 return
-            subscribers = tuple(self._subscribers)
-            callback_error = None
-            for invalidate, _, _ in subscribers:
-                try:
-                    invalidate()
-                except Exception as exc:
-                    callback_error = callback_error or exc
-            for _, repaint, _ in subscribers:
-                try:
-                    repaint()
-                except Exception as exc:
-                    callback_error = callback_error or exc
-            if callback_error is not None:
-                self._notify_failed(callback_error)
+            self._notify_index_changed()
         finally:
             if lane == "index":
                 self._refreshing = False
+                self._index_refresh_started = None
             else:
                 self._recovering = False
+
+    def _notify_index_changed(self):
+        subscribers = tuple(self._subscribers)
+        callback_error = None
+        for invalidate, _, _ in subscribers:
+            try:
+                invalidate()
+            except Exception as exc:
+                callback_error = callback_error or exc
+        for _, repaint, _ in subscribers:
+            try:
+                repaint()
+            except Exception as exc:
+                callback_error = callback_error or exc
+        if callback_error is not None:
+            self._notify_failed(callback_error)
 
     def shutdown(self, deadline) -> tuple[str, ...]:
         """Dispose callbacks and allow recovery even if primary index is stuck."""
@@ -611,6 +734,9 @@ class VodLibrary:
             return thread is not None and callable(getattr(thread, "is_alive", None)) and thread.is_alive()
 
         pending = []
+        # Start the independent fallback before waiting on a stuck backup.
+        if not deadline.expired():
+            self._ensure_primary_recovery(force=True)
         recovery = self._recovery_thread
         if alive(recovery):
             recovery.join(timeout=deadline.remaining_seconds())
@@ -631,6 +757,14 @@ class VodLibrary:
                     pending.append("vod-failed-recovery")
                 else:
                     self._recovery_thread = None
+
+        primary = self._primary_recovery_thread
+        if alive(primary):
+            primary.join(timeout=deadline.remaining_seconds())
+        if alive(primary):
+            pending.append("vod-primary-recovery")
+        else:
+            self._primary_recovery_thread = None
 
         thread = self._thread
         if alive(thread):

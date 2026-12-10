@@ -341,7 +341,7 @@ class AppRuntimeTests(unittest.TestCase):
         runtime.player_stats_refresh.stop_sampling = lambda: sampling
         runtime.vod_capture.begin_stop_for_shutdown = lambda: recording
         finished = []
-        runtime._finish_recording_shutdown = finished.append
+        runtime._finish_recording_shutdown = lambda job, _deadline=None: finished.append(job)
         deadline = ShutdownDeadline.after()
         runtime.begin_shutdown_io(deadline)
         self.assertFalse(runtime.poll_shutdown_io(deadline))

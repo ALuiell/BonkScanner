@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import threading
 import time
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 from uuid import uuid4
 
 from infra import paths
@@ -199,6 +199,7 @@ class VodMetadata:
     character_id: int | None = None
     character_name: str | None = None
     recovery_id: str | None = None
+    recovered_partial: bool = False
 
     @property
     def created_label(self) -> str:
@@ -238,6 +239,7 @@ def _metadata_to_index_record(metadata: VodMetadata, *, mtime_ns: int, size: int
             "character_id": metadata.character_id,
             "character_name": metadata.character_name,
             "recovery_id": metadata.recovery_id,
+            "recovered_partial": metadata.recovered_partial,
         },
     }
 
@@ -258,6 +260,9 @@ def _metadata_from_index_record(record: dict[str, Any]) -> tuple[Path, int, int,
             str(raw.get("character_name")) if raw.get("character_name") else None
         ),
         recovery_id=session_id(raw.get("recovery_id")),
+        recovered_partial=(raw.get("recovered_partial") is True
+                           or path.name.startswith("recovered-")
+                           or str(raw.get("name", "")).startswith("Recovered partial:")),
     )
     return path, int(record.get("mtime_ns") or 0), int(record.get("size") or 0), metadata
 
@@ -974,7 +979,8 @@ def load_vod(
                                       if version >= 12 else None))
 
 
-def save_recovery_copy(vod: LoadedVod, *, destination: Path | None = None) -> Path:
+def save_recovery_copy(vod: LoadedVod, *, destination: Path | None = None,
+                       shutdown_checkpoint: bool = False) -> Path:
     """Persist the in-memory portion of a failed recording without replacing its original.
 
     No summary is written: recovery must not claim that a failed run was
@@ -988,7 +994,9 @@ def save_recovery_copy(vod: LoadedVod, *, destination: Path | None = None) -> Pa
     parent.mkdir(parents=True, exist_ok=True)
     token = uuid4().hex
     identity = session_id(metadata.recovery_id)
-    target = parent / (f"recovered-{identity}-memory.jsonl" if identity is not None
+    target = parent / (f"recovered-{identity or token}-shutdown-{token}.jsonl"
+                       if shutdown_checkpoint else
+                       f"recovered-{identity}-memory.jsonl" if identity is not None
                        else f"recovered-{metadata.path.stem[:80]}-{token}.jsonl")
     temp = parent / f".recovery-{token}.tmp"
     digest = hashlib.sha256()
@@ -997,6 +1005,7 @@ def save_recovery_copy(vod: LoadedVod, *, destination: Path | None = None) -> Pa
         yield {
             "type": "metadata", "version": VOD_FORMAT_VERSION,
             "name": f"Recovered partial: {metadata.name}",
+            "recovered_partial": True,
             "created_at": metadata.created_at,
             "snapshot_interval_seconds": metadata.interval_seconds,
             "run_seed": metadata.run_seed,
@@ -1115,6 +1124,10 @@ def rename_vod(path: Path, new_name: str) -> VodMetadata:
     if not records or records[0].get("type") != "metadata":
         raise ValueError(f"VOD metadata is missing in {path}")
 
+    if (records[0].get("recovered_partial") is True
+            or path.name.startswith("recovered-")
+            or str(records[0].get("name", "")).startswith("Recovered partial:")):
+        records[0]["recovered_partial"] = True
     records[0]["name"] = new_name
     for record in records:
         if record.get("type") == "summary":
@@ -1143,23 +1156,35 @@ def delete_vods_below_snapshot_count(
     vods_dir: Path | None = None,
     *,
     excluded_paths: set[Path] | None = None,
+    candidates: Sequence[VodMetadata] | None = None,
+    is_protected: Callable[[Path], bool] | None = None,
 ) -> VodCleanupResult:
     threshold = max(0, int(min_snapshot_count))
     excluded_resolved_paths = {
-        path.resolve() for path in (excluded_paths or set())
+        Path(os.path.abspath(path)) for path in (excluded_paths or set())
     }
     removed = 0
     skipped_active = 0
     skipped_locked = 0
-    for metadata in list_vods(vods_dir):
-        if metadata.snapshot_count >= threshold:
-            continue
-        if metadata.path.resolve() in excluded_resolved_paths:
-            skipped_active += 1
-            continue
+    # A confirmed UI preview is a fixed set of paths; do not discover and
+    # remove new files created while the confirmation dialog was open.
+    approved = {metadata.path: metadata for metadata in (
+        candidates if candidates is not None else list_vods(vods_dir))
+        if metadata.snapshot_count < threshold}
+    for path, preview in approved.items():
         try:
-            delete_vod(metadata.path)
-        except PermissionError:
+            if ((is_protected is not None and is_protected(path))
+                    or Path(os.path.abspath(path)) in excluded_resolved_paths):
+                skipped_active += 1
+                continue
+            metadata = load_vod_metadata(path)
+            if metadata.recovered_partial or (candidates is not None and metadata != preview):
+                skipped_locked += 1
+                continue
+            if metadata.snapshot_count >= threshold:
+                continue
+            delete_vod(path)
+        except (PermissionError, ValueError):
             skipped_locked += 1
             continue
         except OSError:
@@ -1315,6 +1340,9 @@ def _metadata_from_records(
             else None
         ),
         recovery_id=session_id(metadata_record.get("recovery_id")),
+        recovered_partial=(metadata_record.get("recovered_partial") is True
+                           or path.name.startswith("recovered-")
+                           or str(metadata_record.get("name", "")).startswith("Recovered partial:")),
     )
 
 

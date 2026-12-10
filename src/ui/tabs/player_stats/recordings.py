@@ -1943,14 +1943,13 @@ class RecordingsTab:
             and protected_state.status in {RECORDING, FINALIZE_FAILED}
             else recorder_active_path
         )
-        active_resolved = (
-            Path(active_path).resolve() if active_path is not None else None
-        )
-        cleanup_candidates = [
-            vod
-            for vod in self._library.index
-            if active_resolved is None or vod.path.resolve() != active_resolved
-        ]
+        candidates = getattr(self._library, "cleanup_candidates", None)
+        active_resolved = (Path(active_path).absolute()
+                           if active_path is not None and not callable(candidates) else None)
+        cleanup_candidates = (tuple(candidates()) if callable(candidates) else tuple(
+            vod for vod in self._library.index
+            if (active_resolved is None or vod.path.absolute() != active_resolved)
+            and not getattr(vod, "recovered_partial", False)))
         dialog = CleanupRecordingsDialog(
             self._window(),
             default_threshold=minimum_snapshot_count(),
@@ -1971,6 +1970,8 @@ class RecordingsTab:
             result = delete_vods_below_snapshot_count(
                 threshold,
                 excluded_paths={active_path} if active_path is not None else None,
+                candidates=cleanup_candidates,
+                is_protected=getattr(self._library, "cleanup_protected", self._is_active_path),
             )
         except Exception as exc:
             _set_text(self._status_label, l10n.tr('Could not clean recordings: {p0}', p0=exc))
@@ -1991,7 +1992,9 @@ class RecordingsTab:
         if self._is_active_path(self._loaded_vod.metadata.path):
             _set_text(self._status_label, l10n.tr('An active recording cannot be deleted'))
             return
-        dialog = ConfirmDeleteRecordingDialog(self._window(), self._loaded_vod.metadata.name)
+        selected = self._loaded_vod
+        path = selected.metadata.path
+        dialog = ConfirmDeleteRecordingDialog(self._window(), selected.metadata.name)
         try:
             dialog.exec()
             confirmed = bool(dialog.result)
@@ -2001,7 +2004,11 @@ class RecordingsTab:
                 delete_later()
         if not confirmed:
             return
-        path = self._loaded_vod.metadata.path
+        # The modal dialog ran its own event loop: the run or selection
+        # may have changed. Authorize the originally confirmed file again.
+        if self._loaded_vod is not selected or self._is_active_path(path):
+            _set_text(self._status_label, l10n.tr('An active recording cannot be deleted'))
+            return
         try:
             delete_vod(path)
         except Exception as exc:

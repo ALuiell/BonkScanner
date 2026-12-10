@@ -1336,5 +1336,6 @@
   "app.7c586e286c380c6e": "Finalizing recording?",
   "app.8ab4795f3f6c49f3": "Timeline: finalizing recording?",
   "app.2265d753977124de": "Starting recording...",
-  "app.f2ff89dbe9298301": "Timeline: starting recording..."
+  "app.f2ff89dbe9298301": "Timeline: starting recording...",
+  "app.1b94e8278dab01a5": "Removes recordings below the count. Recovered recordings are excluded."
 }

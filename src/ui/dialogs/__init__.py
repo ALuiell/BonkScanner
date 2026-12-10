@@ -845,7 +845,7 @@ class CleanupRecordingsDialog(QDialog):
         self.recordings = tuple(recordings)
         l10n.display(self, 'setWindowTitle', l10n.tr('Clean Recordings'))
         self.setModal(True)
-        layout = dialog_body(self, title=l10n.tr('Clean up recordings'), subtitle=l10n.tr('Removes every recording shorter than the count below.'), width=DIALOG_COMPACT)
+        layout = dialog_body(self, title=l10n.tr('Clean up recordings'), subtitle=l10n.tr('Removes recordings below the count. Recovered recordings are excluded.'), width=DIALOG_COMPACT)
         if default_threshold is None:
             default_threshold = DEFAULT_MINIMUM_SNAPSHOT_COUNT
         form = QFormLayout()

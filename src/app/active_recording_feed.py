@@ -53,7 +53,7 @@ class ActiveRecordingFeed:
             int, tuple[Callable[[ActiveRecordingState], None], Callable[[Callable[[], None]], Any], bool]
         ] = {}
         self._powerup_deliveries: dict[int, list[ActiveRecordingState]] = {}
-        self._recovering: set[Path] = set()
+        self._recovering: set[tuple[Path, str]] = set()
 
     @staticmethod
     def _key(path: Path | str) -> Path:
@@ -76,7 +76,7 @@ class ActiveRecordingFeed:
         with self._lock:
             return tuple(state for state in self._states.values() if state.status == FINALIZE_FAILED)
 
-    def recover_failed(self, path: Path | str, *, saver=None) -> Path:
+    def recover_failed(self, path: Path | str, *, saver=None, lane="default") -> Path:
         """Export a verified recovery copy before releasing the failed revision."""
         from infra.vod_storage import save_recovery_copy
 
@@ -85,9 +85,10 @@ class ActiveRecordingFeed:
             state = self._states.get(key)
             if state is None or state.status != FINALIZE_FAILED:
                 raise ValueError("No failed recording at this path.")
-            if key in self._recovering:
-                raise RuntimeError("Recovery already in progress.")
-            self._recovering.add(key)
+            claim = (key, lane)
+            if claim in self._recovering:
+                raise RuntimeError("Recovery already in progress on this destination.")
+            self._recovering.add(claim)
         try:
             recovered = (saver or save_recovery_copy)(state.loaded_vod)
             with self._lock:
@@ -96,7 +97,24 @@ class ActiveRecordingFeed:
             return recovered
         finally:
             with self._lock:
-                self._recovering.discard(key)
+                self._recovering.discard(claim)
+
+    def acknowledge_checkpoint(self, saved: ActiveRecordingState) -> bool:
+        """Release only the exact failed immutable revision exported at shutdown."""
+        with self._lock:
+            current = self._states.get(saved.path)
+            if (current is None or current.status != FINALIZE_FAILED
+                    or current.metadata != saved.metadata
+                    or current.snapshots is not saved.snapshots
+                    or current.powerup_history is not saved.powerup_history):
+                return False
+            del self._states[saved.path]
+            return True
+
+    def protected_paths(self) -> frozenset[Path]:
+        with self._lock:
+            return frozenset(path for path, state in self._states.items()
+                             if state.status in {RECORDING, FINALIZE_FAILED})
 
     def subscribe(
         self,

@@ -157,6 +157,7 @@ class RecordingRecoveryStore:
         self._lock = threading.RLock()
         self._journal = None
         self._recovery_lock = threading.Lock()
+        self._duplicate_proofs = {}
 
     def begin(self, token, metadata, encode):
         if session_id(token) is None:
@@ -184,13 +185,15 @@ class RecordingRecoveryStore:
 
     def save_failed(self, vod):
         from infra.vod_storage import save_recovery_copy
-        # Do not first wait on the disk that already failed.
-        try:
-            _require_writable(self.primary, self.root)
-            return save_recovery_copy(vod, destination=self.root)
-        except (OSError, ValueError) as exc:
-            _report("recording.secondary_recovery_failed", error=type(exc).__name__)
-            return save_recovery_copy(vod)
+        # Backup-only. The library owns a separate bounded primary fallback
+        # lane; it must not block this destination's future retries.
+        _require_writable(self.primary, self.root)
+        return save_recovery_copy(vod, destination=self.root)
+
+    def save_shutdown_checkpoint(self, vod):
+        from infra.vod_storage import save_recovery_copy
+        _require_writable(self.primary, self.root)
+        return save_recovery_copy(vod, destination=self.root, shutdown_checkpoint=True)
 
     def recover_pending(self):
         """Recover orphaned complete lines without touching the active writer."""
@@ -261,6 +264,125 @@ class RecordingRecoveryStore:
         except (OSError, ValueError):
             return False
 
+    def confirmed_duplicates(self, originals, recovered):
+        """Return display-only duplicate proofs on the primary index lane.
+
+        No recovery file is removed. An unavailable, incomplete, changing or
+        nonmatching primary cannot hide the independently saved recovery.
+        """
+        from infra.vod_storage import load_vod, _loads_record
+        by_id = {}
+        for entry in originals:
+            if entry.recovery_id is not None and not entry.recovered_partial:
+                by_id.setdefault(entry.recovery_id, []).append(entry)
+        duplicates = {}
+        next_cache = {}
+        for copy in recovered:
+            if copy.recovery_id is None:
+                continue
+            for primary in by_id.get(copy.recovery_id, ()):
+                try:
+                    signatures = self._file_signature(primary.path), self._file_signature(copy.path)
+                except OSError:
+                    continue
+                key = (primary.path, copy.path, copy.recovery_id, signatures)
+                confirmed = self._duplicate_proofs.get(key)
+                if confirmed is None:
+                    confirmed = self._finalized_primary_covers(
+                        copy.path, primary.path, copy.recovery_id, load_vod, _loads_record)
+                    try:
+                        confirmed = confirmed and signatures == (
+                            self._file_signature(primary.path), self._file_signature(copy.path))
+                    except OSError:
+                        confirmed = False
+                # Only cache positive proof, scoped to currently enumerated
+                # pairs and both file signatures; no full scan per repaint.
+                if confirmed:
+                    next_cache[key] = True
+                    duplicates[copy.path] = primary.path
+                    break
+        self._duplicate_proofs = next_cache
+        return duplicates
+
+    @staticmethod
+    def _file_signature(path):
+        value = path.stat()
+        return value.st_size, value.st_mtime_ns, value.st_ctime_ns, value.st_ino
+
+    @classmethod
+    def _finalized_primary_covers(cls, recovery, primary, token, load, decode):
+        try:
+            before = cls._file_signature(primary), cls._file_signature(recovery)
+            # Do not suppress malformed or unexpected recovery data either.
+            with recovery.open("rb") as stream:
+                first = True
+                for line in stream:
+                    if not line.endswith(b"\n"):
+                        return False
+                    record = decode(line)
+                    if first:
+                        if record.get("type") != "metadata" or record.get("recovery_id") != token:
+                            return False
+                        first = False
+                    elif record.get("type") not in {"snapshot", "powerup_sample"}:
+                        return False
+                if first:
+                    return False
+            partial = load(recovery)
+            if (partial.metadata.recovery_id != token or partial.powerup_history is None
+                    or partial.powerup_history.finalized):
+                return False
+            # A summary fast path is insufficient: require a complete
+            # chronological record stream and a matching actual count.
+            with primary.open("rb") as stream:
+                last = None
+                snapshots = 0
+                for line in stream:
+                    if not line.endswith(b"\n") or last == "summary":
+                        return False
+                    row = decode(line)
+                    kind = row.get("type")
+                    if last is None:
+                        if kind != "metadata" or row.get("recovery_id") != token:
+                            return False
+                    elif kind not in {"snapshot", "powerup_sample", "summary"}:
+                        return False
+                    if kind == "snapshot":
+                        snapshots += 1
+                    last = kind
+                if (last != "summary" or type(row.get("snapshot_count")) is not int
+                        or row["snapshot_count"] != snapshots):
+                    return False
+            full = load(primary)
+            if (full.metadata.recovery_id != token or full.powerup_history is None
+                    or not full.powerup_history.finalized or len(full.snapshots) != snapshots):
+                return False
+            covered = cls._covered_by_memory(recovery, primary, token, load, decode)
+            return covered and before == (cls._file_signature(primary), cls._file_signature(recovery))
+        except (OSError, ValueError, TypeError, KeyError):
+            return False
+
+    @staticmethod
+    def _same_legacy_recovery(expected, existing, decode):
+        # A previous build may have published the identical recovery before
+        # we added its explicit protection marker. Compare the complete body,
+        # and tolerate only that one header-field difference.
+        try:
+            with expected.open("rb") as left, existing.open("rb") as right:
+                lhs, rhs = decode(left.readline()), decode(right.readline())
+                if "recovered_partial" not in rhs:
+                    rhs["recovered_partial"] = True
+                if lhs != rhs:
+                    return False
+                while True:
+                    a, b = left.read(1024 * 1024), right.read(1024 * 1024)
+                    if a != b:
+                        return False
+                    if not a:
+                        return True
+        except (OSError, ValueError):
+            return False
+
     def _recover_one(self, path, token, load, encode, decode):
         target = self.root / f"recovered-{token}-journal.jsonl"
         temporary = self.root / f".recover-{token}-{uuid4().hex}.tmp"
@@ -281,6 +403,7 @@ class RecordingRecoveryStore:
                             raise ValueError("Journal identity mismatch.")
                         record = dict(record)
                         record["name"] = "Recovered partial: " + str(record.get("name", "Run"))
+                        record["recovered_partial"] = True
                     elif record.get("type") == "summary":
                         # The mirror alone cannot claim the primary finalized.
                         continue
@@ -316,7 +439,8 @@ class RecordingRecoveryStore:
                 with target.open("rb") as stream:
                     for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                         existing.update(chunk)
-                if existing.digest() != digest.digest():
+                if (existing.digest() != digest.digest()
+                        and not self._same_legacy_recovery(temporary, target, decode)):
                     raise OSError("Existing recovery copy differs; journal retained.")
             else:
                 os.link(temporary, target)

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from concurrent.futures import FIRST_COMPLETED, wait
+from concurrent.futures import FIRST_COMPLETED, Future, wait
+import threading
 from dataclasses import dataclass
 import inspect
 from typing import Any, Callable
@@ -78,6 +79,7 @@ class AppRuntime:
         self._shutdown_jobs: dict[str, Any] | None = None
         self._shutdown_io_finished = False
         self._shutdown_timeouts: list[str] = []
+        self._shutdown_checkpoint = None
 
         self.player_stats_memory = PlayerStatsMemory(
             read_stats_client=lambda: coordinator.player_stats_client,
@@ -236,6 +238,8 @@ class AppRuntime:
                 schedule=schedule,
                 active_recording_feed=self.active_recording_feed,
                 recovery_store=getattr(self.vod_recorder, "recovery_store", None),
+                recording_start_pending=lambda: self.vod_capture.is_starting()
+                    or bool(getattr(self.vod_recorder, "is_starting", False)),
             )
         return self.vod_library
 
@@ -250,6 +254,87 @@ class AppRuntime:
             "player_sample": self._step("player_sample", self.player_stats_refresh.stop_sampling),
             "vod_recorder": self._step("vod_recorder", self.vod_capture.begin_stop_for_shutdown),
         }
+        self._start_shutdown_checkpoint(self._shutdown_jobs["vod_recorder"], deadline)
+
+    def _start_shutdown_checkpoint(self, job, deadline):
+        # Capture custody while there is still time to save, not when the
+        # shared shutdown deadline expires. No application or GUI disk I/O.
+        if self._shutdown_checkpoint is not None or deadline.expired():
+            return
+        if job is not None and job.done():
+            try:
+                job.result()
+                return  # Normal primary acknowledgement is already available.
+            except Exception:
+                pass
+        state = self.active_recording_feed.active_state
+        if state is None:
+            return
+        history = getattr(self.vod_recorder, "powerup_history", None)
+        if history is not None:
+            state = self.active_recording_feed.update_powerups(history) or state
+        if not state.snapshots and not (state.powerup_history and state.powerup_history.observations):
+            return
+        store = getattr(self.vod_recorder, "recovery_store", None)
+        if store is None and self.vod_library is not None:
+            store = getattr(self.vod_library, "_recovery_store", None)
+        # The emergency copy is unique to this shutdown attempt. A success
+        # decision can remove only this copy, never an earlier recovery.
+        result = Future()
+        decision = threading.Event()
+        disposition = {"primary_confirmed": False}
+        def work():
+            from infra.vod_storage import save_recovery_copy, delete_vod
+            try:
+                path = (store.save_shutdown_checkpoint(state.loaded_vod) if store is not None
+                        else save_recovery_copy(state.loaded_vod, shutdown_checkpoint=True))
+            except Exception as exc:
+                result.set_exception(exc)
+                return
+            result.set_result(path)
+            # A process exit before this decision leaves a recoverable copy.
+            if decision.wait(16.0) and disposition["primary_confirmed"]:
+                try:
+                    delete_vod(path)
+                except Exception as exc:
+                    log_runtime_event("recording.shutdown_checkpoint_cleanup_failed",
+                                      error=type(exc).__name__)
+        thread = threading.Thread(target=work, name="vod-shutdown-checkpoint", daemon=True)
+        self._shutdown_checkpoint = (state, result, decision, disposition, thread)
+        try:
+            thread.start()
+        except Exception as exc:
+            result.set_exception(exc)
+
+    def _settle_shutdown_checkpoint(self, *, primary_confirmed=False, deadline=None):
+        item = self._shutdown_checkpoint
+        if item is None:
+            return
+        state, result, decision, disposition, thread = item
+        if primary_confirmed:
+            disposition["primary_confirmed"] = True
+            decision.set()
+            return
+        # On timeout/failure preserve the exact frozen revision, even if
+        # the primary worker never returns or returns after its deadline.
+        decision.set()
+        if result.done():
+            try:
+                result.result()
+            except Exception as exc:
+                log_runtime_event("recording.shutdown_checkpoint_failed", error=type(exc).__name__)
+            else:
+                self.active_recording_feed.acknowledge_checkpoint(state)
+            return True
+        if deadline is not None and deadline.expired():
+            if "vod-shutdown-checkpoint" not in self._shutdown_timeouts:
+                self._shutdown_timeouts.append("vod-shutdown-checkpoint")
+            return True
+        return False
+
+    def _mark_shutdown_recording_failed(self, message):
+        if self.active_recording_feed.active_state is not None:
+            self.active_recording_feed.fail_finalize(message)
 
     def poll_shutdown_io(self, deadline: ShutdownDeadline) -> bool:
         jobs = self._shutdown_jobs
@@ -263,27 +348,43 @@ class AppRuntime:
                     other_pending = True
                     continue
                 self._shutdown_timeouts.append(name)
+                if name == "vod_recorder":
+                    self._mark_shutdown_recording_failed("Primary recording exceeded shutdown deadline.")
+                    self._settle_shutdown_checkpoint(deadline=deadline)
             elif name == "vod_recorder":
-                self._finish_recording_shutdown(job)
+                self._finish_recording_shutdown(job, deadline)
             elif job is not None:
                 self._step(name, job.result)
             del jobs[name]
+        checkpoint = self._shutdown_checkpoint
+        if checkpoint is not None:
+            _, _, decision, disposition, _ = checkpoint
+            if decision.is_set() and not disposition["primary_confirmed"]:
+                other_pending |= not self._settle_shutdown_checkpoint(deadline=deadline)
         self._shutdown_io_finished = not other_pending
         return self._shutdown_io_finished
 
-    def _finish_recording_shutdown(self, job):
+    def _finish_recording_shutdown(self, job, deadline=None):
         if job is None and (self.vod_recorder.is_recording
-                or self.vod_capture.is_finalizing() or self.vod_capture.is_starting()):
+                or self.vod_capture.is_finalizing() or self.vod_capture.is_starting()
+                or self.active_recording_feed.active_state is not None):
             self._shutdown_timeouts.append("vod_recorder")
+            self._mark_shutdown_recording_failed("Primary recording shutdown could not start.")
+            self._settle_shutdown_checkpoint(deadline=deadline)
             return
         if job is not None:
-            self._step("vod_recorder.write", job.result)
-            self._step("vod_recorder", lambda: self.vod_capture.stop_recording(
+            status = self._step("vod_recorder.write", job.result)
+            published = self._step("vod_recorder", lambda: self.vod_capture.stop_recording(
                 refresh_live_stats=False,
                 finalize_snapshot=False,
                 refresh_library=False,
                 completed_stop=job,
             ))
+            if status in {"kept", "deleted_empty", "deleted_short"} and published is True:
+                self._settle_shutdown_checkpoint(primary_confirmed=True)
+            else:
+                self._mark_shutdown_recording_failed("Primary finalization was not confirmed.")
+                self._settle_shutdown_checkpoint(deadline=deadline)
         self._step("vod_recorder.close", self.vod_recorder.close)
 
     def _wait_shutdown_job(self, name, job, deadline):
@@ -298,11 +399,21 @@ class AppRuntime:
     def shutdown(self, deadline: ShutdownDeadline) -> ShutdownReport:
         if self._shutdown_report is not None:
             return self._shutdown_report
+        # A direct/system close must give the active recording the same
+        # early checkpoint opportunity as the asynchronous window-close path.
+        if self._shutdown_jobs is None and hasattr(self.vod_recorder, "begin_stop") and (
+                self.vod_recorder.is_recording or self.vod_capture.is_starting()
+                or self.vod_capture.is_finalizing()):
+            self.begin_shutdown_io(deadline)
         # A system quit can leave the polling loop before the close job finishes.
         # The normal window-close path reaches this point with every job settled.
         if self._shutdown_jobs is not None and not self._shutdown_io_finished:
             while not self.poll_shutdown_io(deadline):
                 pending = [job for job in self._shutdown_jobs.values() if job is not None and not job.done()]
+                if self._shutdown_checkpoint is not None:
+                    result = self._shutdown_checkpoint[1]
+                    if not result.done():
+                        pending.append(result)
                 # Recheck the shared deadline even when a worker never resolves.
                 wait(pending, timeout=min(.05, deadline.remaining_seconds()), return_when=FIRST_COMPLETED)
         timed_out: list[str] = []
@@ -321,7 +432,10 @@ class AppRuntime:
                     and hasattr(self.vod_recorder, "begin_stop")):
                 job = self._step("vod_recorder", self.vod_capture.begin_stop_for_shutdown)
                 if self._wait_shutdown_job("vod_recorder", job, deadline):
-                    self._finish_recording_shutdown(job)
+                    self._finish_recording_shutdown(job, deadline)
+                else:
+                    self._mark_shutdown_recording_failed("Primary recording exceeded shutdown deadline.")
+                    self._settle_shutdown_checkpoint(deadline=deadline)
             elif self.vod_recorder.is_recording:
                 self._step("vod_recorder", lambda: self.vod_capture.stop_recording(
                     refresh_live_stats=False, refresh_library=False,
