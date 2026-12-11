@@ -139,6 +139,10 @@ Paramètres, données et mises à jour
 ----------------------------------
 Les raccourcis contrôlent l’analyse, le redémarrage, l’enregistrement et la disposition en jeu. Le démarrage automatique de l’enregistrement s’active lorsqu’une partie est détectée. Le démarrage automatique de la surimpression se règle dans son propre onglet.
 
+Configurez les raccourcis dans l’onglet Raccourcis. Les raccourcis Premium pour les réglages du jeu fonctionnent aussi en arrière-plan. F11 active ou désactive le saut des animations de coffre, F10 la sélection automatique à la montée de niveau et F7 l’opacité des particules.
+
+Avec Premium, activez le redémarrage en arrière-plan dans l’onglet Redémarrage. La recherche continue après Alt+Tab et met le jeu en pause sur une carte correspondante.
+
 L’apparence propose Original et Halloween, tous deux gratuits. Un nouveau profil utilise Halloween ; un choix antérieur est conservé. Enregistrer applique immédiatement le style, Annuler abandonne la modification. Le style du bureau ne modifie pas l’apparence d’OBS ou des widgets en jeu, et ne change pas automatiquement selon la date.
 
 Dans Halloween, les animations du bandeau et de la toile sont coordonnées. Elles se suspendent quand l’application est inactive ou réduite. Les messages de soutien laissent huit secondes de lecture après leur arrivée. Les utilisateurs Premium reçoivent un remerciement au plus une fois par période de 24 heures ; le délai reste enregistré entre les redémarrages et changements d’apparence.

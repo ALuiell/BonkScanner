@@ -28,7 +28,7 @@ import threading
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import src  # noqa: F401  -- path bootstrap, as in the rest of the suite
 
@@ -1195,6 +1195,7 @@ class FocusWaitTests(unittest.TestCase):
         run_control.wait_for_game_window_focus = (
             lambda process_name: focus_checks.append(process_name) or True
         )
+        run_control.is_game_window_active = lambda _process_name: True
         run_control.bring_game_window_to_front = lambda _process_name: self.fail(
             "keyboard mode should not bring window forward"
         )
@@ -1204,6 +1205,36 @@ class FocusWaitTests(unittest.TestCase):
 
         self.assertEqual(focus_checks, [PROCESS_NAME])
         self.assertEqual(fake_keyboard.press_and_release_calls, ["esc"])
+
+    def test_background_hook_pauses_match_without_focus_or_keyboard_input(self) -> None:
+        from infra.hook_run_control import HookRunControlProvider
+
+        loader = SimpleNamespace(request_pause=Mock())
+        run_control = build_run_control(provider=HookRunControlProvider(loader))
+        run_control._has_native_hook_access = lambda: True
+        run_control.is_game_window_active = lambda _name: False
+        run_control.bring_game_window_to_front = Mock(side_effect=AssertionError("unexpected focus request"))
+        keyboard = FakeKeyboardModule()
+        with patch_everywhere("keyboard", keyboard):
+            self.assertTrue(run_control.restart_focus_ready(PROCESS_NAME))
+            self.assertTrue(run_control.wait_for_restart_focus(PROCESS_NAME))
+            self.assertTrue(run_control.handle_confirmed_target_window(PROCESS_NAME))
+
+        loader.request_pause.assert_called_once_with()
+        self.assertEqual(keyboard.press_and_release_calls, [])
+
+    def test_expired_native_access_restores_keyboard_provider(self) -> None:
+        from infra.hook_run_control import HookRunControlProvider
+
+        loader = SimpleNamespace(uninitialize=Mock())
+        run_control = build_run_control(provider=HookRunControlProvider(loader))
+        run_control._native_hook_loader = loader
+        run_control._has_native_hook_access = lambda: False
+
+        with run_control.locked_run_control_provider() as provider:
+            self.assertIsInstance(provider, KeyboardRunControlProvider)
+
+        loader.uninitialize.assert_called_once_with()
 
     def test_confirmed_target_presses_nothing_without_the_keyboard_module(self) -> None:
         run_control = build_run_control()

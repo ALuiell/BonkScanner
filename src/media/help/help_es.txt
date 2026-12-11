@@ -139,6 +139,10 @@ Ajustes, datos y actualizaciones
 -------------------------------
 Los atajos controlan el escaneo, el reinicio, la grabación y el diseño del juego. La grabación automática empieza cuando se detecta una partida. El inicio automático de la superposición se configura en su propia pestaña.
 
+Los atajos se cambian en la pestaña Atajos. Los atajos Premium de ajustes del juego funcionan también en segundo plano. F11 alterna la omisión de las animaciones de cofres, F10 la selección automática al subir de nivel y F7 la opacidad de las partículas.
+
+Con Premium, activa el reinicio en segundo plano en la pestaña Reinicio. La búsqueda sigue tras pulsar Alt+Tab y pausa el juego al encontrar un mapa que cumple las condiciones.
+
 Los diseños Original y Halloween son gratuitos. Un perfil nuevo utiliza Halloween; se conserva cualquier elección anterior. Guardar aplica el diseño inmediatamente y Cancelar descarta el cambio. El diseño de escritorio no cambia OBS ni los widgets del juego y no se modifica automáticamente según la fecha.
 
 En Halloween, las animaciones del encabezado y la telaraña están coordinadas y se pausan cuando la aplicación está inactiva o minimizada. Los mensajes de apoyo dejan ocho segundos de lectura después de aparecer. Los usuarios Premium reciben un agradecimiento como máximo una vez cada 24 horas; ese intervalo se conserva entre reinicios y cambios de diseño.

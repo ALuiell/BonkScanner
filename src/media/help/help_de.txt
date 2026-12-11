@@ -139,6 +139,10 @@ Einstellungen, Daten und Updates
 -------------------------------
 Tastenkürzel steuern Scan, Reset, Aufnahme und Overlay-Bearbeitung. Die automatische Aufnahme beginnt, sobald ein laufender Durchlauf erkannt wird. Der automatische Start des Overlays wird im eigenen Tab eingestellt.
 
+Die Tastenkürzel lassen sich im Tab Tastenkürzel ändern. Die Premium-Kürzel für Spieleinstellungen wirken auch im Hintergrund. F11 schaltet das Überspringen von Truhenanimationen um, F10 die automatische Auswahl beim Stufenaufstieg und F7 die Partikeltransparenz.
+
+Mit Premium lässt sich im Tab Neustart der Neustart im Hintergrund einschalten. Die Suche läuft nach Alt+Tab weiter und pausiert bei einer passenden Karte.
+
 Die Designs Original und Halloween sind kostenlos. Neue Profile nutzen Halloween; eine frühere Auswahl bleibt erhalten. Speichern wendet das Design sofort an, Abbrechen verwirft die Änderung. Das Desktop-Design verändert weder OBS noch die Spiel-Widgets und wechselt nicht automatisch nach Datum.
 
 In Halloween sind die Animationen in Kopfzeile und Netz aufeinander abgestimmt. Sie pausieren bei inaktiver oder minimierter Anwendung. Unterstützungshinweise lassen nach dem Erscheinen acht Sekunden Lesezeit. Premium-Benutzer erhalten höchstens einmal innerhalb von 24 Stunden einen Dank; der Zeitraum bleibt über Neustarts und Designwechsel erhalten.

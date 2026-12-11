@@ -332,7 +332,7 @@ class SettingsDialogLifecycleTests(unittest.TestCase):
                 dialog.settings_tabs.tabText(index)
                 for index in range(dialog.settings_tabs.count())
             ],
-            ["General", "Restart", "Data", "Support"],
+            ["General", "Hotkeys", "Restart", "Data", "Support"],
         )
         self.assertIsNone(
             dialog.general_settings_page.findChild(QWidget, "SupporterAccessCard")
@@ -343,7 +343,7 @@ class SettingsDialogLifecycleTests(unittest.TestCase):
         for button in (dialog.patreon_btn, dialog.crypto_btn, dialog.github_btn, dialog.discord_btn):
             self.assertTrue(dialog.general_settings_page.isAncestorOf(button))
             self.assertTrue(button.isVisible())
-        for page in (dialog.general_settings_page, dialog.restart_settings_page, dialog.data_storage_page):
+        for page in (dialog.general_settings_page, dialog.hotkeys_settings_page, dialog.restart_settings_page, dialog.data_storage_page):
             dialog.settings_tabs.setCurrentWidget(page)
             QApplication.processEvents()
             with patch.object(dialog, "_open_external_page") as open_page:
@@ -490,7 +490,7 @@ class SettingsDialogLifecycleTests(unittest.TestCase):
                 dialog.settings_header_tabs.tabText(index)
                 for index in range(dialog.settings_header_tabs.count())
             ],
-            ["General", "Restart", "Data", "Support"],
+            ["General", "Hotkeys", "Restart", "Data", "Support"],
         )
         dialog.settings_header_tabs.setCurrentIndex(0)
         QApplication.processEvents()
@@ -506,13 +506,13 @@ class SettingsDialogLifecycleTests(unittest.TestCase):
         self.assertEqual(dialog.save_btn.text(), "Save")
         self.assertTrue(dialog.save_btn.isDefault())
         self.assertTrue(dialog.cancel_btn.isVisible())
-        dialog.settings_header_tabs.setCurrentIndex(2)
+        dialog.settings_header_tabs.setCurrentIndex(3)
         QApplication.processEvents()
         self.assertIs(
             dialog.settings_tabs.currentWidget(),
             dialog.data_storage_page,
         )
-        dialog.settings_header_tabs.setCurrentIndex(3)
+        dialog.settings_header_tabs.setCurrentIndex(4)
         QApplication.processEvents()
         self.assertIs(
             dialog.settings_tabs.currentWidget(),

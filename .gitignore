@@ -47,6 +47,9 @@ dist/
 *.exe
 native/**/bin/
 native/**/obj/
+/src/native/**/bin/
+/src/native/**/obj/
+/.bonkscanner-native-hook/
 
 # === SYSTEM & PYTHON CACHE ===
 __pycache__/

@@ -10,7 +10,7 @@ import sys
 import build_manifest as manifest
 
 
-def verify_archive(exe, source_media):
+def verify_archive(exe, source_media, native_dll=manifest.NATIVE_DLL):
     from PyInstaller.archive.readers import CArchiveReader
 
     archive = CArchiveReader(str(exe))
@@ -24,6 +24,16 @@ def verify_archive(exe, source_media):
             raise RuntimeError(f"Packaged asset missing: {name}")
         if hashlib.sha256(archive.extract(files[name])).hexdigest() != manifest.sha256(path):
             raise RuntimeError(f"Packaged asset differs: {name}")
+    native_name = manifest.NATIVE_DLL_RELATIVE.as_posix()
+    if native_name not in files:
+        raise RuntimeError(f"Packaged native DLL missing: {native_name}")
+    native_hash = hashlib.sha256(archive.extract(files[native_name])).hexdigest()
+    if native_hash != manifest.sha256(native_dll):
+        raise RuntimeError(f"Packaged native DLL differs: {native_name}")
+    license_name = "native/BonkHook/MINHOOK_LICENSE.txt"
+    license_path = manifest.ROOT / "src" / license_name
+    if license_name not in files or hashlib.sha256(archive.extract(files[license_name])).hexdigest() != manifest.sha256(license_path):
+        raise RuntimeError("Packaged MinHook license missing or differs")
     pyz_names = [name for name, entry in archive.toc.items() if entry[-1] == "z"]
     if len(pyz_names) != 1:
         raise RuntimeError("Expected exactly one Python module archive.")
@@ -35,6 +45,7 @@ def verify_archive(exe, source_media):
         "ui.tabs.compare_runs.timeline",
         "app.player_sample_worker", "infra.restartable_worker",
         "infra.recording_recovery", "infra.recording_disk",
+        "infra.hook_loader", "infra.hook_run_control",
     )
     missing = [name for name in required if name not in modules]
     if missing:
@@ -45,7 +56,8 @@ def verify_archive(exe, source_media):
         raise RuntimeError("Packaged Windows job-object dependency is missing.")
     return {"media_files": len(expected), "required_modules": list(required),
             "python_archive_modules": len(modules),
-            "native_worker_support": list(native_worker_support)}
+            "native_worker_support": list(native_worker_support),
+            "native_dll": {"path": native_name, "sha256": native_hash}}
 
 
 def main():
@@ -58,6 +70,9 @@ def main():
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     os.environ["PYINSTALLER_CONFIG_DIR"] = str(root / "build" / ".pyinstaller-cache")
     manifest.RECEIPT.unlink(missing_ok=True)
+    subprocess.run([os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c",
+                    str(root / "build_tools" / "build_native_hook.bat"), "--if-needed"],
+                   cwd=root, check=True)
     before = manifest.capture_inputs()
     manifest.write_json(manifest.INPUTS, before)
     env = os.environ.copy()
@@ -76,7 +91,10 @@ def main():
         "--icon=src/media/bonkscanner_icon.ico", "--name=BonkScanner",
         "--hidden-import", "unicodedata", "--hidden-import", "win32cred",
         "--hidden-import", "win32timezone", "--hidden-import", "keyring",
-        "--add-data", "src/media;media", "src/main.py",
+        "--add-data", "src/media;media",
+        "--add-data", f"{manifest.NATIVE_DLL};{manifest.NATIVE_DLL_RELATIVE.parent.as_posix()}",
+        "--add-data", "src/native/BonkHook/MINHOOK_LICENSE.txt;native/BonkHook",
+        "src/main.py",
     ]
     subprocess.run(command, cwd=root, env=env, check=True)
     after = manifest.capture_inputs()

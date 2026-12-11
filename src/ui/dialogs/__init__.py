@@ -46,6 +46,7 @@ from ui.dialogs.data_storage import DataStoragePage
 from ui.shared import (
     CollapsibleSection,
     CollapsibleSectionGroup,
+    PremiumFeatureBadge,
     _clear_layout,
     _make_scroll_section,
     _read_bool,
@@ -1219,6 +1220,7 @@ class SettingsDialog(QDialog):
         self.settings_header_tabs.setExpanding(False)
         self.settings_header_tabs.setUsesScrollButtons(False)
         l10n.tab(self.settings_header_tabs, l10n.tr('General'))
+        l10n.tab(self.settings_header_tabs, l10n.tr('Hotkeys'))
         l10n.tab(self.settings_header_tabs, l10n.tr('Restart'))
         l10n.tab(self.settings_header_tabs, l10n.tr('Data'))
         l10n.tab(self.settings_header_tabs, l10n.tr('Support'))
@@ -1241,6 +1243,15 @@ class SettingsDialog(QDialog):
         layout.setSpacing(12)
         general_page_layout.addWidget(settings_scroll, 1)
         l10n.tab(self.settings_tabs, self.general_settings_page, l10n.tr('General'))
+
+        self.hotkeys_settings_page = QWidget(self.settings_tabs)
+        self.hotkeys_settings_page.setObjectName("HotkeysSettingsPage")
+        hotkeys_page_layout = QVBoxLayout(self.hotkeys_settings_page)
+        hotkeys_page_layout.setContentsMargins(0, 0, 0, 0)
+        hotkeys_scroll, _hotkeys_content, hotkeys_layout = _make_scroll_section()
+        hotkeys_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        hotkeys_page_layout.addWidget(hotkeys_scroll, 1)
+        l10n.tab(self.settings_tabs, self.hotkeys_settings_page, l10n.tr('Hotkeys'))
 
         self.restart_settings_page = QWidget(self.settings_tabs)
         self.restart_settings_page.setObjectName("RestartSettingsPage")
@@ -1338,8 +1349,8 @@ class SettingsDialog(QDialog):
         bind_text(language_note, "settings.language_scope")
         layout.addWidget(language_note)
 
-        layout.addWidget(_settings_group_label(l10n.tr('Hotkeys')))
-        layout.addLayout(_settings_grid(((l10n.tr('Scan:'), self.hotkey_entry), (l10n.tr('Reset:'), self.reset_hotkey_entry), (l10n.tr('Record:'), self.record_hotkey_entry), (l10n.tr('Overlay layout:'), self.overlay_edit_hotkey_entry))))
+        hotkeys_layout.addWidget(_settings_group_label(l10n.tr('Hotkeys')))
+        hotkeys_layout.addLayout(_settings_grid(((l10n.tr('Scan:'), self.hotkey_entry), (l10n.tr('Reset:'), self.reset_hotkey_entry), (l10n.tr('Record:'), self.record_hotkey_entry), (l10n.tr('Overlay layout:'), self.overlay_edit_hotkey_entry))))
 
         self.reset_hold_safety_margin_entry = ResetTimingInput()
         self.reset_hold_safety_margin_entry.setRange(
@@ -1422,6 +1433,35 @@ class SettingsDialog(QDialog):
         )
 
         self._general_layout = layout
+        restart_layout.addWidget(_settings_group_label(l10n.tr('Native game controls')))
+        self.native_hook_enabled_var = l10n.localized(QCheckBox, l10n.tr('Enable background restart (Premium)'))
+        self.native_hook_enabled_var.setChecked(config.NATIVE_HOOK_ENABLED)
+        has_native_access = callable(getattr(self.master, "has_premium_feature", None)) and bool(self.master.has_premium_feature("native_hook"))
+        native_restart_row = QHBoxLayout()
+        native_restart_row.addWidget(self.native_hook_enabled_var)
+        native_restart_row.addWidget(PremiumFeatureBadge(has_access=has_native_access, open_support=lambda: self.show_page("support")))
+        native_restart_row.addStretch(1)
+        restart_layout.addLayout(native_restart_row)
+        self.native_hook_hotkeys_enabled_var = l10n.localized(QCheckBox, l10n.tr('Enable game setting hotkeys (Premium)'))
+        self.native_hook_hotkeys_enabled_var.setChecked(config.NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED)
+        hotkeys_layout.addWidget(_settings_group_label(l10n.tr('Game setting hotkeys (Premium)')))
+        native_keys_row = QHBoxLayout()
+        native_keys_row.addWidget(self.native_hook_hotkeys_enabled_var)
+        native_keys_row.addWidget(PremiumFeatureBadge(has_access=has_native_access, open_support=lambda: self.show_page("support")))
+        native_keys_row.addStretch(1)
+        hotkeys_layout.addLayout(native_keys_row)
+        native_keys_note = l10n.localized(QLabel, l10n.tr('These shortcuts work globally while MegaBonk is running, even when another window is focused.'))
+        native_keys_note.setObjectName("dialogHint")
+        native_keys_note.setWordWrap(True)
+        hotkeys_layout.addWidget(native_keys_note)
+        self.toggle_skip_chest_animation_hotkey_entry = QLineEdit(config.TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY)
+        self.toggle_auto_select_upgrades_hotkey_entry = QLineEdit(config.TOGGLE_AUTO_SELECT_UPGRADES_HOTKEY)
+        self.toggle_particles_opacity_hotkey_entry = QLineEdit(config.TOGGLE_PARTICLES_OPACITY_HOTKEY)
+        hotkeys_layout.addLayout(_settings_grid((
+            (l10n.tr('Skip chest animation:'), self.toggle_skip_chest_animation_hotkey_entry),
+            (l10n.tr('Auto Level-Up:'), self.toggle_auto_select_upgrades_hotkey_entry),
+            (l10n.tr('Particles opacity:'), self.toggle_particles_opacity_hotkey_entry),
+        )))
         restart_layout.addWidget(_settings_group_label(l10n.tr('Reset timing')))
         reset_form = QGridLayout()
         reset_form.setColumnStretch(0, 1)
@@ -1507,9 +1547,12 @@ class SettingsDialog(QDialog):
         support_card, buttons = self._make_support_card(self.general_settings_page)
         self.patreon_btn, self.crypto_btn, self.github_btn, self.discord_btn = buttons
         general_page_layout.addWidget(support_card)
+        hotkeys_layout.addStretch(1)
         restart_layout.addStretch(1)
         restart_layout.addWidget(self.reset_timing_hint)
         restart_layout.addWidget(self.reset_timing_status_label)
+        hotkeys_support_card, _ = self._make_support_card(self.hotkeys_settings_page)
+        hotkeys_page_layout.addWidget(hotkeys_support_card)
         restart_support_card, _ = self._make_support_card(self.restart_settings_page)
         restart_page_layout.addWidget(restart_support_card)
         data_support_card, _ = self._make_support_card(self.data_storage_page)
@@ -1532,6 +1575,9 @@ class SettingsDialog(QDialog):
             self.reset_hotkey_entry,
             self.record_hotkey_entry,
             self.overlay_edit_hotkey_entry,
+            self.toggle_skip_chest_animation_hotkey_entry,
+            self.toggle_auto_select_upgrades_hotkey_entry,
+            self.toggle_particles_opacity_hotkey_entry,
         ):
             entry.textEdited.connect(self._mark_general_settings_dirty)
         for spinbox in (
@@ -1548,6 +1594,8 @@ class SettingsDialog(QDialog):
             self.force_reset_on_double_tap_var,
             self.auto_start_recording_var,
             self.show_obs_reminder_on_start_scanner_var,
+            self.native_hook_enabled_var,
+            self.native_hook_hotkeys_enabled_var,
         ):
             checkbox.clicked.connect(self._mark_general_settings_dirty)
         for entry in (self.reset_hold_duration_entry, self.reset_hold_safety_margin_entry):
@@ -1565,7 +1613,7 @@ class SettingsDialog(QDialog):
         self._retranslate_localized_ui()
 
     def _retranslate_localized_ui(self) -> None:
-        for index, key in enumerate(("general", "restart", "data", "support")):
+        for index, key in enumerate(("general", "hotkeys", "restart", "data", "support")):
             caption = self._localization.text(f"settings.{key}")
             self.settings_header_tabs.setTabText(index, caption)
             self.settings_tabs.setTabText(index, caption)
@@ -1657,6 +1705,8 @@ class SettingsDialog(QDialog):
             if normalized == "support"
             else self.data_storage_page
             if normalized == "data"
+            else self.hotkeys_settings_page
+            if normalized in ("hotkeys", "controls")
             else self.restart_settings_page
             if normalized in ("restart", "restarts")
             else self.general_settings_page
@@ -1667,7 +1717,7 @@ class SettingsDialog(QDialog):
 
     def _on_settings_tab_changed(self, _index: int) -> None:
         on_editable_page = self.settings_tabs.currentWidget() in (
-            self.general_settings_page, self.restart_settings_page
+            self.general_settings_page, self.hotkeys_settings_page, self.restart_settings_page
         )
         has_general_edits = bool(self._general_settings_dirty)
         l10n.display(self.save_btn, 'setText', self._localization.text('common.save_changes') if not on_editable_page and has_general_edits else self._localization.text('common.done') if not on_editable_page else self._localization.text('common.save'))
@@ -1699,7 +1749,7 @@ class SettingsDialog(QDialog):
     def _on_primary_action(self) -> None:
         if (
             self.settings_tabs.currentWidget()
-            not in (self.general_settings_page, self.restart_settings_page)
+            not in (self.general_settings_page, self.hotkeys_settings_page, self.restart_settings_page)
             and not self._general_settings_dirty
         ):
             self.accept()
@@ -1772,6 +1822,11 @@ class SettingsDialog(QDialog):
         l10n.display(self.reset_hotkey_entry, 'setText', str(config.RESET_HOTKEY))
         l10n.display(self.record_hotkey_entry, 'setText', str(getattr(config, 'PLAYER_STATS_RECORD_HOTKEY', 'f8')))
         l10n.display(self.overlay_edit_hotkey_entry, 'setText', str(getattr(config, 'IN_GAME_OVERLAY_EDIT_HOTKEY', 'f9') or 'f9'))
+        self.native_hook_enabled_var.setChecked(config.NATIVE_HOOK_ENABLED)
+        self.native_hook_hotkeys_enabled_var.setChecked(config.NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED)
+        self.toggle_skip_chest_animation_hotkey_entry.setText(config.TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY)
+        self.toggle_auto_select_upgrades_hotkey_entry.setText(config.TOGGLE_AUTO_SELECT_UPGRADES_HOTKEY)
+        self.toggle_particles_opacity_hotkey_entry.setText(config.TOGGLE_PARTICLES_OPACITY_HOTKEY)
         reset_hold_safety_margin = round(
             float(config.RESET_HOLD_SAFETY_MARGIN),
             2,
@@ -2127,6 +2182,50 @@ class SettingsDialog(QDialog):
         new_overlay_edit_hotkey = _read_text(
             getattr(self, "overlay_edit_hotkey_entry", None)
         ).strip() or str(getattr(config, "IN_GAME_OVERLAY_EDIT_HOTKEY", "f9") or "f9")
+        native_control = getattr(self, "native_hook_enabled_var", None)
+        native_keys_control = getattr(self, "native_hook_hotkeys_enabled_var", None)
+        native_enabled = _read_bool(native_control) if native_control is not None else config.NATIVE_HOOK_ENABLED
+        native_keys_enabled = _read_bool(native_keys_control) if native_keys_control is not None else config.NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED
+        toggle_keys = []
+        for attr, fallback in (
+            ("toggle_skip_chest_animation_hotkey_entry", config.TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY),
+            ("toggle_auto_select_upgrades_hotkey_entry", config.TOGGLE_AUTO_SELECT_UPGRADES_HOTKEY),
+            ("toggle_particles_opacity_hotkey_entry", config.TOGGLE_PARTICLES_OPACITY_HOTKEY),
+        ):
+            control = getattr(self, attr, None)
+            toggle_keys.append(_read_text(control).strip() if control is not None else fallback)
+        if ((native_enabled and not config.NATIVE_HOOK_ENABLED) or
+                (native_keys_enabled and not config.NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED)):
+            has_premium = getattr(self.master, "has_premium_feature", None)
+            if not callable(has_premium) or not has_premium("native_hook"):
+                QMessageBox.warning(self, l10n.tr('Premium required'), l10n.tr('Native game controls require Premium.'))
+                return False
+        if native_keys_enabled:
+            try:
+                import keyboard
+                all_keys = [new_hotkey, new_reset_hotkey, new_record_hotkey, new_overlay_edit_hotkey, *toggle_keys]
+                parsed = [keyboard.parse_hotkey(key) for key in all_keys]
+                if any(not key or len(steps) != 1 for key, steps in zip(toggle_keys, parsed[4:])):
+                    raise ValueError(l10n.tr('Use a single valid key combination for each shortcut.'))
+                # Overlapping scan-code variants can fire both actions.
+                for index, steps in enumerate(parsed):
+                    for other in parsed[:index]:
+                        if index < 4 or len(steps) != 1 or len(other) != 1:
+                            continue
+                        if len(steps[0]) == len(other[0]) and all(
+                            any(set(a) & set(b) for b in other[0]) for a in steps[0]
+                        ):
+                            raise ValueError(l10n.tr('Each shortcut must use a different key combination.'))
+            except (ValueError, KeyError) as exc:
+                QMessageBox.warning(self, l10n.tr('Invalid hotkeys'), str(exc))
+                return False
+        if ((native_enabled and not config.NATIVE_HOOK_ENABLED) or
+                (native_keys_enabled and not config.NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED)):
+            if not ask_app_confirmation(self, title=l10n.tr('Enable native game controls?'),
+                    subtitle=l10n.tr('Game integration'),
+                    message=l10n.tr('BonkScanner will load its bundled native component into MegaBonk to operate the selected controls.'),
+                    confirm_text=l10n.tr('Enable'), note=l10n.tr('Only enable this if you want to use these controls.')):
+                return False
         auto_start_recording = _read_bool(self.auto_start_recording_var)
         show_obs_reminder_on_start_scanner = _read_bool(
             getattr(self, "show_obs_reminder_on_start_scanner_var", None)
@@ -2241,6 +2340,11 @@ class SettingsDialog(QDialog):
             return False
 
         settings_updates = {
+            "NATIVE_HOOK_ENABLED": native_enabled,
+            "NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED": native_keys_enabled,
+            "TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY": toggle_keys[0],
+            "TOGGLE_AUTO_SELECT_UPGRADES_HOTKEY": toggle_keys[1],
+            "TOGGLE_PARTICLES_OPACITY_HOTKEY": toggle_keys[2],
             "HOTKEY": new_hotkey,
             "RESET_HOTKEY": new_reset_hotkey,
             "PLAYER_STATS_RECORD_HOTKEY": new_record_hotkey,
@@ -2297,6 +2401,9 @@ class SettingsDialog(QDialog):
         # replace the transaction with a success double.
         config.user_config.update(settings_updates)
 
+        config.NATIVE_HOOK_ENABLED = native_enabled
+        config.NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED = native_keys_enabled
+        config.TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY, config.TOGGLE_AUTO_SELECT_UPGRADES_HOTKEY, config.TOGGLE_PARTICLES_OPACITY_HOTKEY = toggle_keys
         config.HOTKEY = new_hotkey
         config.RESET_HOTKEY = new_reset_hotkey
         config.PLAYER_STATS_RECORD_HOTKEY = new_record_hotkey

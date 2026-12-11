@@ -20,11 +20,17 @@ from __future__ import annotations
 
 import ctypes
 import os
+import threading
 import time
 from ctypes import wintypes
+from contextlib import contextmanager
 from typing import Any, Callable
 
 from app import config
+from core.run_control import RunControlError
+from infra import paths
+from infra.hook_loader import HookLoadError, HookProcessNotFoundError, NativeHookLoader
+from infra.hook_run_control import HookRunControlProvider
 from infra.hotkeys import HotkeyBinding, ModifierAwareHotkeyManager
 from infra.keyboard_run_control import KeyboardRunControlProvider
 from infra import process
@@ -49,6 +55,11 @@ PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
 
 PLAYER_MOVEMENT_KEYS = ("w", "a", "s", "d", "space")
+GAME_SETTING_HOTKEYS = (
+    ("TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY", "f11", "toggle_skip_chest_animation", "Skip Chest Animation"),
+    ("TOGGLE_AUTO_SELECT_UPGRADES_HOTKEY", "f10", "toggle_auto_select_upgrades", "Auto Level-Up"),
+    ("TOGGLE_PARTICLES_OPACITY_HOTKEY", "f7", "toggle_particles_opacity", "Particles Opacity"),
+)
 
 
 class RunControl:
@@ -65,6 +76,7 @@ class RunControl:
         player_movement: Callable[[], None],
         toggle_recording: Callable[[], None],
         toggle_overlay_edit: Callable[[], None] | None,
+        has_native_hook_access: Callable[[], bool] = lambda: False,
     ) -> None:
         # Seven ports, and the three that are *not* here are the measurement.
         # Run control reached for `update_status_ui`, `is_ready_to_start` and
@@ -90,6 +102,15 @@ class RunControl:
         # is conditional at all, so it is `None` or a callable here and the
         # trace counts the bindings.
         self._toggle_overlay_edit = toggle_overlay_edit
+        self._has_native_hook_access = has_native_hook_access
+        self._provider_lock = threading.RLock()
+        self._native_hook_loader: NativeHookLoader | None = None
+        self._native_hook_error: str | None = None
+        self._native_hook_stopped = False
+        self._toggle_lock = threading.Lock()
+        self._pending_toggles: set[str] = set()
+        self._hotkey_generation = 0
+        self._hotkey_game_settings_bound = False
 
         self.run_control_provider = None
         self._hotkey_manager = None
@@ -100,13 +121,89 @@ class RunControl:
         )
 
     def initialize_run_control(self):
-        self.enable_keyboard_run_control()
+        self.apply_run_control_mode()
 
-    def apply_run_control_mode(self, *, detach_hooks: bool = True):
-        del detach_hooks
-        self.enable_keyboard_run_control()
+    def on_supporter_access_changed(self, _state=None) -> None:
+        self.apply_run_control_mode()
+        if self._hotkey_game_settings_bound != self._game_setting_hotkeys_enabled():
+            self.setup_hotkeys()
+
+    def _game_setting_hotkeys_enabled(self) -> bool:
+        return (
+            os.name == "nt"
+            and not self._native_hook_stopped
+            and bool(getattr(config, "NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED", False))
+            and self._has_native_hook_access()
+        )
+
+    def apply_run_control_mode(self, *, detach_hooks: bool = True) -> None:
+        with self._provider_lock:
+            allowed = os.name == "nt" and not self._native_hook_stopped and self._has_native_hook_access()
+            use_native_restart = allowed and bool(getattr(config, "NATIVE_HOOK_ENABLED", False))
+            use_native_hotkeys = self._game_setting_hotkeys_enabled()
+            if use_native_restart or use_native_hotkeys:
+                loader = self._ensure_native_hook_loader()
+                if use_native_restart and loader is not None:
+                    provider = self.run_control_provider
+                    if not isinstance(provider, HookRunControlProvider) or provider.loader is not loader:
+                        self.run_control_provider = HookRunControlProvider(
+                            loader, expected_pid=self.attached_game_process_id
+                        )
+                    return
+            elif detach_hooks or not allowed:
+                self._disconnect_native_hook()
+            self.enable_keyboard_run_control()
+
+    def _ensure_native_hook_loader(self) -> NativeHookLoader | None:
+        if self._native_hook_loader is not None:
+            return self._native_hook_loader
+        try:
+            # Only the bundled helper for the supported game is eligible.
+            loader = NativeHookLoader("Megabonk.exe", base_path=paths.source_path())
+            if not loader.dll_path.is_file():
+                raise HookLoadError(f"BonkHook.dll is missing from {loader.dll_path}.")
+        except (HookLoadError, OSError) as exc:
+            if str(exc) != self._native_hook_error:
+                self._log(f"[WAIT] Native hook is unavailable. {exc}", tag="warning")
+            self._native_hook_error = str(exc)
+            return None
+        self._native_hook_error = None
+        self._native_hook_loader = loader
+        return loader
+
+    def _disconnect_native_hook(self) -> None:
+        loader, self._native_hook_loader = self._native_hook_loader, None
+        if loader is None:
+            return
+        try:
+            loader.uninitialize()
+        except HookProcessNotFoundError:
+            pass
+        except HookLoadError as exc:
+            self._log(f"[WAIT] Could not disconnect native hook: {exc}", tag="warning")
+
+    def stop_native_hook(self) -> None:
+        with self._provider_lock:
+            self._native_hook_stopped = True
+            self._disconnect_native_hook()
+
+    @contextmanager
+    def locked_run_control_provider(self):
+        with self._provider_lock:
+            provider = self.run_control_provider
+            if isinstance(provider, HookRunControlProvider):
+                if self._native_hook_stopped:
+                    yield None
+                    return
+                if not self._has_native_hook_access():
+                    # Cached entitlement can expire without a state callback.
+                    self.apply_run_control_mode()
+                    provider = self.run_control_provider
+            yield provider
 
     def enable_keyboard_run_control(self):
+        if isinstance(self.run_control_provider, KeyboardRunControlProvider):
+            return
         self.run_control_provider = KeyboardRunControlProvider(
             keyboard,
             reset_hotkey=lambda: config.RESET_HOTKEY,
@@ -149,6 +246,9 @@ class RunControl:
                 and self.attached_game_process_id() == pid)
 
     def setup_hotkeys(self):
+        self._hotkey_generation += 1
+        generation = self._hotkey_generation
+        self._hotkey_game_settings_bound = False
         guard_enabled = bool(
             getattr(config, "STOP_SCANNING_ON_PLAYER_MOVEMENT", True)
         )
@@ -184,6 +284,15 @@ class RunControl:
                     getattr(config, "IN_GAME_OVERLAY_EDIT_HOTKEY", "f9"),
                     self.hotkey_toggle_in_game_overlay_edit
                 ))
+            use_game_settings = self._game_setting_hotkeys_enabled()
+            if use_game_settings:
+                bindings.extend(
+                    HotkeyBinding(
+                        getattr(config, setting, default),
+                        lambda action=action, label=label: self._start_game_setting_toggle(action, label, generation),
+                    )
+                    for setting, default, action, label in GAME_SETTING_HOTKEYS
+                )
             if guard_enabled:
                 bindings.extend(
                     HotkeyBinding(
@@ -195,6 +304,7 @@ class RunControl:
                 )
             manager.start(tuple(bindings))
             self._hotkey_manager = manager
+            self._hotkey_game_settings_bound = use_game_settings
             self.player_movement_guard_available = True
         except Exception as exc:
             self.player_movement_guard_available = not guard_enabled
@@ -212,6 +322,8 @@ class RunControl:
     # same attribute on the same object. That is a debt recorded as paid because
     # a class left a list, which is what caught step 22b.
     def stop_hotkeys(self):
+        self._hotkey_generation += 1
+        self._hotkey_game_settings_bound = False
         manager = getattr(self, "_hotkey_manager", None)
         if manager is None:
             return
@@ -220,6 +332,42 @@ class RunControl:
         except Exception:
             pass
         self._hotkey_manager = None
+
+    def _start_game_setting_toggle(self, action: str, label: str, generation: int) -> None:
+        if generation != self._hotkey_generation or not self._game_setting_hotkeys_enabled():
+            return
+        with self._toggle_lock:
+            if action in self._pending_toggles:
+                return
+            self._pending_toggles.add(action)
+        worker = threading.Thread(
+            target=self._toggle_game_setting,
+            args=(action, label, generation),
+            name=f"BonkHook-{action}",
+            daemon=True,
+        )
+        try:
+            worker.start()
+        except RuntimeError as exc:
+            with self._toggle_lock:
+                self._pending_toggles.discard(action)
+            self._log(f"[WAIT] Could not start the {label} hotkey: {exc}", tag="warning")
+
+    def _toggle_game_setting(self, action: str, label: str, generation: int) -> None:
+        try:
+            with self._provider_lock:
+                if generation != self._hotkey_generation or not self._game_setting_hotkeys_enabled():
+                    return
+                loader = self._ensure_native_hook_loader()
+                if loader is None:
+                    return
+                enabled = getattr(loader, action)()
+            self._log(f"[+] {label}: {'ON' if enabled else 'OFF'}", tag="success")
+        except HookLoadError as exc:
+            self._log(f"[WAIT] Could not toggle {label}: {exc}", tag="warning")
+        finally:
+            with self._toggle_lock:
+                self._pending_toggles.discard(action)
 
     def hotkey_toggle_scanning(self):
         pressed_at = time.monotonic()
@@ -318,15 +466,27 @@ class RunControl:
             return True
         return self.foreground_game_process_id(process_name) is not None
 
+    def is_hook_run_control_active(self) -> bool:
+        return isinstance(self.run_control_provider, HookRunControlProvider) and self._has_native_hook_access()
+
+    def restart_focus_ready(self, process_name: str) -> bool:
+        return self.is_hook_run_control_active() or self.is_game_window_active(process_name)
+
+    def wait_for_restart_focus(self, process_name: str) -> bool:
+        if self.is_hook_run_control_active():
+            return not self._abort_requested()
+        return self.wait_for_game_window_focus(process_name)
+
     def wait_for_game_window_focus(self, process_name: str) -> bool:
         if self.is_game_window_active(process_name):
             return True
         self._log("[WAIT] Game window is not active. Auto-reroll paused...", tag="warning")
-        while not self._abort_requested() and not self.is_game_window_active(process_name):
+        while not self._abort_requested() and not self.restart_focus_ready(process_name):
             time.sleep(0.3)
         if self._abort_requested():
             return False
-        self._log("[+] Game window active again. Auto-reroll resumed.", tag="success")
+        if not self.is_hook_run_control_active():
+            self._log("[+] Game window active again. Auto-reroll resumed.", tag="success")
         return True
 
     def bring_game_window_to_front(self, process_name: str) -> bool:
@@ -543,8 +703,21 @@ class RunControl:
         return None
 
     def handle_confirmed_target_window(self, process_name: str) -> bool:
+        with self.locked_run_control_provider() as provider:
+            if isinstance(provider, HookRunControlProvider):
+                try:
+                    provider.pause_game()
+                except RunControlError as exc:
+                    self._log(f"[WAIT] Target map found, but the game could not be paused: {exc}", tag="warning")
+                else:
+                    self._log("[+] Target map paused through the native hook.", tag="success")
+                # The match still ends the search if the main thread could not pause.
+                return True
         if keyboard:
-            if not self.wait_for_game_window_focus(process_name):
+            if (
+                not self.wait_for_game_window_focus(process_name)
+                or not self.is_game_window_active(process_name)
+            ):
                 return False
             keyboard_operation(keyboard, "press_and_release", "esc")
 
@@ -575,4 +748,7 @@ def build_run_control(app: Any) -> RunControl:
         # decision at the composition root instead of a `hasattr` that nothing
         # would report on if it went false.
         toggle_overlay_edit=lambda: app.hotkey_toggle_in_game_overlay_edit(),
+        has_native_hook_access=lambda: (
+            not config.profile_read_only_reason() and app.has_premium_feature("native_hook")
+        ),
     )

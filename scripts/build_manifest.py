@@ -20,6 +20,8 @@ LOCK = ROOT / "scripts" / "requirements-build.lock.txt"
 INPUTS = ROOT / "build" / "bonkscanner-build-inputs.json"
 EXE = ROOT / "dist" / "BonkScanner.exe"
 RECEIPT = ROOT / "dist" / "BonkScanner.build.json"
+NATIVE_DLL_RELATIVE = Path("native/BonkHook/bin/Release/net8.0/win-x64/publish/BonkHook.dll")
+NATIVE_DLL = ROOT / "src" / NATIVE_DLL_RELATIVE
 
 
 def sha256(path: Path) -> str:
@@ -62,10 +64,11 @@ def git_info(*arguments):
 
 
 def input_files():
-    paths = [ROOT / "build_exe.bat", LOCK, Path(__file__).resolve(),
+    paths = [ROOT / "build_exe.bat", ROOT / "global.json", NATIVE_DLL, LOCK, Path(__file__).resolve(),
              ROOT / "scripts" / "build_executable.py"]
     paths.extend(p for p in (ROOT / "src").rglob("*") if p.is_file()
-                 and not {"__pycache__", "tests"}.intersection(p.relative_to(ROOT / "src").parts))
+                 and not {"__pycache__", "tests", "bin", "obj"}.intersection(p.relative_to(ROOT / "src").parts))
+    paths.extend(p for p in (ROOT / "build_tools").rglob("*") if p.is_file())
     paths.extend(p for p in (ROOT / "scripts" / "pyinstaller_hooks").rglob("*")
                  if p.is_file() and "__pycache__" not in p.parts)
     return {p.relative_to(ROOT).as_posix(): sha256(p) for p in sorted(set(paths))}
@@ -75,6 +78,12 @@ def capture_inputs():
     if sys.platform != "win32" or sys.version_info[:2] != (3, 12) or platform.machine().upper() not in {"AMD64", "X86_64"}:
         raise RuntimeError("The build lock requires Windows x64 and CPython 3.12.")
     locked = verify_lock()
+    sdk = json.loads((ROOT / "global.json").read_text(encoding="utf-8"))["sdk"]["version"]
+    assets = json.loads((ROOT / "src/native/BonkHook/obj/project.assets.json").read_text(encoding="utf-8"))
+    framework = assets["project"]["frameworks"]["net8.0"]
+    native_packages = sorted(set(assets["libraries"]) | {
+        f'{item["name"]}/{item["version"]}' for item in framework.get("downloadDependencies", [])
+    })
     return {
         "schema": 1,
         "source_commit": git_info("rev-parse", "HEAD"),
@@ -84,6 +93,8 @@ def capture_inputs():
         "machine": platform.machine(),
         "build_environment": {key: os.environ.get(key) for key in ("SOURCE_DATE_EPOCH", "PYTHONHASHSEED")},
         "locked_dependencies": locked,
+        "native_build": {"sdk": sdk, "packages": native_packages,
+                         "dll_sha256": sha256(NATIVE_DLL)},
         "installed_distributions": dict(sorted((d.metadata["Name"], d.version) for d in metadata.distributions())),
         "source_files_sha256": input_files(),
     }

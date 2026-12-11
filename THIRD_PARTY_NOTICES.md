@@ -23,6 +23,7 @@ dependencies or the packaging environment change.
 | [idna](https://github.com/kjd/idna) | BSD-3-Clause |
 | [urllib3](https://github.com/urllib3/urllib3) | MIT |
 | [pywin32](https://github.com/mhammond/pywin32) | Python Software Foundation License |
+| [MinHook](https://github.com/TsudaKageyu/minhook) | BSD-2-Clause; see `src/native/BonkHook/MINHOOK_LICENSE.txt` for its full notice and included components |
 
 Packaged Windows releases use the
 [PyInstaller](https://pyinstaller.org/) bootloader. PyInstaller is licensed

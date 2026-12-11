@@ -969,25 +969,35 @@ class Scanner:
         self.refresh_stats_ui()
 
     def reroll_map(self, *, can_restart: Callable[[], bool] | None = None) -> bool:
-        if self._run_control.run_control_provider is None:
-            self._break_reroll_sequence()
-            self.log("[-] Run control provider is not available; cannot restart run.", tag="error")
-            return False
-
-        with self._restart_lock:
+        with self._restart_lock, self._run_control.locked_run_control_provider() as provider:
+            if provider is None:
+                self._break_reroll_sequence()
+                self.log("[-] Run control provider is not available; cannot restart run.", tag="error")
+                return False
             if self._scan_abort_requested() or (can_restart is not None and not can_restart()):
+                self._break_reroll_sequence()
+                return False
+
+            if self._run_control.is_keyboard_run_control_active() and not self._run_control.is_game_window_active(config.PROCESS_NAME):
                 self._break_reroll_sequence()
                 return False
 
             transition = self._coordinator.map_transition
             transition.begin()
             try:
-                self._run_control.run_control_provider.restart_run()
+                provider.restart_run()
                 transition.restart_sent()
             except RunControlError as exc:
                 transition.cancel()
                 self._break_reroll_sequence()
                 self.log(f"[-] {exc}", tag="error")
+                if self._run_control.is_hook_run_control_active() and can_restart is None:
+                    # Completion can be ambiguous. Leave the map intact and
+                    # wait for the next explicit start instead of retrying.
+                    self.is_running = False
+                    self.pause_reason = "manual"
+                    self.scan_event.clear()
+                    self._schedule(0, self.update_status_ui)
                 return False
             except BaseException:
                 transition.cancel()
@@ -1181,10 +1191,10 @@ class Scanner:
                 last_stats = None
 
             try:
-                focus_was_active = self._run_control.is_game_window_active(process_name)
+                focus_was_active = self._run_control.restart_focus_ready(process_name)
                 if not focus_was_active:
                     self._break_reroll_sequence()
-                if not self._run_control.wait_for_game_window_focus(process_name):
+                if not self._run_control.wait_for_restart_focus(process_name):
                     self._break_reroll_sequence()
                     if self._scan_abort_requested():
                         self._coordinator.map_transition.abandon()
@@ -1210,7 +1220,7 @@ class Scanner:
                         previous_state=last_state,
                         previous_stats=last_stats,
                         require_change=confirmed_change_required,
-                        abort_condition=lambda: self._scan_abort_requested() or not self._run_control.is_game_window_active(process_name),
+                        abort_condition=lambda: self._scan_abort_requested() or not self._run_control.restart_focus_ready(process_name),
                         timeout=10.0,
                     )
                 except InterruptedError:
@@ -1253,7 +1263,7 @@ class Scanner:
                     if candidate is not None:
                         self._coordinator.map_transition.settle(confirmed=confirmed_change_required)
                         self._break_reroll_sequence()
-                        if not self._run_control.wait_for_game_window_focus(process_name):
+                        if not self._run_control.wait_for_restart_focus(process_name):
                             continue
                         if self._scan_abort_requested():
                             continue
@@ -1306,9 +1316,9 @@ class Scanner:
                             if gap_text:
                                 self.log(gap_text)
 
-                    if not self._run_control.is_game_window_active(process_name):
+                    if not self._run_control.restart_focus_ready(process_name):
                         self._break_reroll_sequence()
-                    if not self._run_control.wait_for_game_window_focus(process_name):
+                    if not self._run_control.wait_for_restart_focus(process_name):
                         self._break_reroll_sequence()
                         continue
 

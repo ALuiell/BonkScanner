@@ -317,6 +317,7 @@ class MegabonkApp:
             roll_analytics_collection_active=self.roll_analytics_collection_active,
             log=self.log,
             stop_hotkeys=lambda: self._run_control.stop_hotkeys(),
+            stop_native_hook=lambda: self._run_control.stop_native_hook(),
             stop_in_game_overlay=self.shutdown_in_game_overlay,
             stop_scanner=lambda deadline: self._scanner.shutdown(deadline),
             stop_twitch=self.stop_twitch_bot,
@@ -349,6 +350,7 @@ class MegabonkApp:
         # whether the scan was cancelled -- so run control is built first with
         # late-bound lambdas and handed to the scanner as a real reference.
         self._run_control = build_run_control(self)
+        self.supporter_access.add_listener(self._run_control.on_supporter_access_changed)
         self._scanner = build_scanner(
             self, self.coordinator, self._run_control, self._template_filters
         )

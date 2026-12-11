@@ -55,6 +55,7 @@ Right side:
 Reroll and Restart
 ------------------
 - Standard keyboard restart is still the default and simplest option.
+- With Premium, enable background restart in Settings → Restart to run Auto-Reroll with MegaBonk in the background. Auto-Reroll still pauses on a matching map.
 - If a reset is missed, increase `Extra hold time` under `Settings → Restart → Advanced`, save, and try several resets. This lengthens the key hold while keeping the current or planned game threshold.
 - BonkScanner waits for a safe map-ready and memory-read state, so short pauses between restart and evaluation are normal.
 - `Stop scanning when player moves` in `Settings → Restart` pauses Auto-Reroll immediately when W, A, S, D, or Space is pressed. It only reacts while Auto-Reroll is active and Megabonk is the active window.
@@ -214,7 +215,9 @@ the middle of a run does not announce a ring that was already in the inventory.
 
 Hotkeys
 -------
-`Settings` currently includes:
+Configure shortcuts in Settings → Hotkeys. The optional Premium game-setting shortcuts can work in the background. F11 toggles skipping chest animations, F10 toggles automatic level-up, and F7 toggles particle opacity.
+
+`Settings → Hotkeys` includes:
 - `Scan Hotkey`
 - `Reset Hotkey`
 - `Record Hotkey`
