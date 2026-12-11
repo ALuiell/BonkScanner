@@ -76,7 +76,7 @@ class _PremiumMapGroup(QGroupBox):
             )
 
 
-def _premium_map_option(checkbox, description, control, parent, *, locked=False, open_guide=None):
+def _premium_map_option(checkbox, description, control, parent, *, topic, locked=False, open_guide=None):
     option = QFrame(parent)
     option.setObjectName("PremiumFeatureLocked" if locked else "mapMarkerBehaviorOption")
     column = QVBoxLayout(option)
@@ -112,8 +112,7 @@ def _premium_map_option(checkbox, description, control, parent, *, locked=False,
         title.addWidget(control)
     if open_guide is not None:
         from ui.guides.shortcuts import guide_button
-        from ui.guides.guide_locale import message
-        shortcut = guide_button(lambda: message("guide.shortcut"), lambda: message("guide.open_premium"))
+        shortcut = guide_button(topic)
         shortcut.clicked.connect(open_guide)
         title.addWidget(shortcut)
     column.addLayout(title)
@@ -469,6 +468,7 @@ class MapMarkerSettingsDialog(QDialog):
             "Live activity icons, clipped to the minimap circle.",
             self.minimap_scale_spin,
             premium_card,
+            topic="minimap",
             locked=not self._has_premium_access,
             open_guide=(lambda: open_quick_guide("minimap", owner=self)) if open_quick_guide else None,
         )
@@ -500,6 +500,7 @@ class MapMarkerSettingsDialog(QDialog):
             "Remembers item names and prices from your last shop visit. Reopen the shop to refresh them.",
             self.merchant_stock_display_combo,
             premium_card,
+            topic="stock",
             locked=not self._has_premium_access,
             open_guide=(lambda: open_quick_guide("stock", owner=self)) if open_quick_guide else None,
         )

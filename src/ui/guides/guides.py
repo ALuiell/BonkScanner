@@ -463,6 +463,9 @@ class QuickGuide(QDialog):
             self._slide.deleteLater()
             self._slide = None
         self._stack.setCurrentWidget(page)
+        if key == "restart":
+            available_height = self.screen().availableGeometry().height() - 80
+            self.resize(self.width(), max(self.height(), min(780, available_height)))
         self.previous.setEnabled(index > 0)
         self.next.setEnabled(index < len(topics) - 1)
         group = TOUR if topic in TOUR else PREMIUM

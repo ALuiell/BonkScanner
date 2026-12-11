@@ -7,11 +7,13 @@ from pathlib import Path
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
+    QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
     QVBoxLayout, QWidget,
 )
 
 from .guide_locale import bind, game, message, ui
+from app.config import DEFAULT_TEMPLATES
+from core.template_colors import template_color_hex
 from ui.shared import resource_path
 from ui import i18n as l10n
 
@@ -143,16 +145,94 @@ def _access():
 
 
 
+class _TemplateExamples(QWidget):
+    """Small, localized examples of the shipped map-search templates."""
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("GuideTemplateExamples")
+        self._cards = []
+        self._columns = 0
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        layout.addWidget(_label(lambda: message("restart.templates.title"), "#8ccaff", 14, True))
+        layout.addWidget(_label(lambda: message("restart.templates.copy"), "#becbda", 12))
+        self._grid = QGridLayout()
+        self._grid.setSpacing(12)
+
+        for name in ("PERFECT", "PERFECT+"):
+            template = next(t for t in DEFAULT_TEMPLATES if t["name"] == name)
+            color = template_color_hex(template["color"])
+            card = QFrame()
+            card.setObjectName("GuideTemplateExample")
+            card.setProperty("templateName", name)
+            card.setStyleSheet(
+                "QFrame#GuideTemplateExample {background:#192638; border:1px solid #34485d;"
+                f"border-top:2px solid {color}; border-radius:9px;}}"
+            )
+            body = QVBoxLayout(card)
+            body.setContentsMargins(12, 10, 12, 10)
+            body.setSpacing(10)
+            heading = QHBoxLayout()
+            heading.addWidget(_label(name, color, 14, True))
+            heading.addStretch(1)
+            heading.addWidget(_label(lambda: message("guide.preview"), "#8ea3b8", 11))
+            body.addLayout(heading)
+            values = QHBoxLayout()
+            values.setSpacing(12)
+            for key, minimum in (
+                ("merchants_moai", template["sm_total"]),
+                ("microwaves", template["micro"]),
+                ("boss_curses", template["boss"]),
+            ):
+                column = QVBoxLayout()
+                column.setSpacing(2)
+                column.addWidget(_label(f"≥ {minimum}", "#f0f5fa", 20, True))
+                caption = _label(lambda field=key: message(f"restart.templates.{field}"), "#a8bed2", 11)
+                caption.setMinimumWidth(0)
+                caption.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+                column.addWidget(caption)
+                values.addLayout(column, 1)
+            body.addLayout(values)
+            self._cards.append(card)
+        layout.addLayout(self._grid)
+        note = _label(lambda: message("restart.templates.note"), "#a5b7ca", 12)
+        note.setContentsMargins(0, 4, 0, 0)
+        layout.addWidget(note)
+        self._reflow_cards()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._reflow_cards()
+
+    def _reflow_cards(self):
+        columns = 1 if self.width() < 560 else 2
+        if columns == self._columns:
+            return
+        self._columns = columns
+        for index, card in enumerate(self._cards):
+            self._grid.removeWidget(card)
+            self._grid.addWidget(card, index // columns, index % columns)
+        self._grid.setColumnStretch(0, 1)
+        self._grid.setColumnStretch(1, int(columns == 2))
+
+
 def _restart():
     panel = _panel()
     layout = QVBoxLayout(panel)
-    layout.setContentsMargins(18, 16, 18, 16)
-    layout.setSpacing(8)
+    layout.setContentsMargins(16, 12, 16, 12)
+    layout.setSpacing(6)
     def game_path():
         return " → ".join(("Megabonk", game("Main Menu", "MENU_BUTTON_SETTINGS"), game("SettingsHeaders", "GAME")))
 
     layout.addWidget(_label(game_path, "#8ccaff", 13, True))
     for setting in ("quick_reset", "skip_portal_animation", "super_quick_resets"):
+        if setting == "super_quick_resets":
+            layout.addWidget(_label(
+                lambda: f"{game_path()} → {game('SettingsHeaders', 'ADVANCED')}",
+                "#8ccaff", 13, True,
+            ))
         item = QFrame()
         item.setObjectName("GuideResetOption")
         item.setStyleSheet("QFrame#GuideResetOption {background:#182839; border:1px solid #2b4055; border-radius:6px;}")
@@ -168,6 +248,8 @@ def _restart():
         "restart.use", path=f"{ui('Settings')} → {ui('Restart')}", button=ui("Use recommended values…"),
     ), "#dbe7f2", 13))
     layout.addWidget(_label(lambda: message("restart.close_game"), "#a5b7ca"))
+    layout.addSpacing(26)
+    layout.addWidget(_TemplateExamples())
     layout.addStretch(1)
     return panel
 

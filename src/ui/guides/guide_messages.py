@@ -597,3 +597,54 @@ for _language, _values in _LIVE_METRIC_COPY.items():
     MESSAGES[_language].update(zip(
         ("run.metric.expected", "run.metric.chests", "run.metric.keys"), _values, strict=True,
     ))
+
+_MAP_TEMPLATE_COPY = {
+    "en": (
+        "Templates — your map requirements",
+        "Select templates to search for. The scanner stops when a map meets every condition in at least one selected template.",
+        "Edit the included templates or create your own.",
+        "Shady Guys + Moais", "Microwaves", "Boss Curses",
+    ),
+    "ru": (
+        "Шаблоны — условия нужной карты",
+        "Отметьте шаблоны для поиска. Сканер остановится, когда карта выполнит все условия хотя бы одного выбранного шаблона.",
+        "Можно изменить готовые шаблоны или создать свой.",
+        "Торговцы + Моаи", "Микроволновки", "Проклятия боссов",
+    ),
+    "uk": (
+        "Шаблони — умови потрібної мапи",
+        "Позначте шаблони для пошуку. Сканер зупиниться, коли мапа виконає всі умови хоча б одного вибраного шаблону.",
+        "Змінюйте готові шаблони або створюйте власні.",
+        "Торговці + Моаї", "Мікрохвильовки", "Прокляття босів",
+    ),
+    "de": (
+        "Vorlagen — deine Kartenanforderungen",
+        "Wähle Vorlagen für die Suche aus. Der Scanner stoppt, sobald eine Karte alle Bedingungen mindestens einer ausgewählten Vorlage erfüllt.",
+        "Bearbeite die vorhandenen Vorlagen oder erstelle eigene.",
+        "Shady Guys + Moais", "Mikrowellen", "Bossflüche",
+    ),
+    "fr": (
+        "Modèles — vos critères de carte",
+        "Sélectionnez les modèles à rechercher. Le scanner s’arrête dès qu’une carte remplit toutes les conditions d’au moins un modèle sélectionné.",
+        "Modifiez les modèles fournis ou créez les vôtres.",
+        "Shady Guys + Moaïs", "Micro-ondes", "Malédictions de boss",
+    ),
+    "es": (
+        "Plantillas — tus requisitos de mapa",
+        "Selecciona las plantillas que quieres buscar. El escáner se detiene cuando un mapa cumple todas las condiciones de al menos una plantilla seleccionada.",
+        "Edita las plantillas incluidas o crea las tuyas.",
+        "Shady Guys + Moáis", "Microondas", "Maldiciones de jefe",
+    ),
+    "pt": (
+        "Modelos — seus requisitos de mapa",
+        "Selecione os modelos para buscar. O scanner para quando um mapa atende a todas as condições de pelo menos um modelo selecionado.",
+        "Edite os modelos incluídos ou crie os seus.",
+        "Shady Guys + Moais", "Micro-ondas", "Maldições de chefe",
+    ),
+}
+for _language, _values in _MAP_TEMPLATE_COPY.items():
+    MESSAGES[_language].update(zip(
+        ("restart.templates.title", "restart.templates.copy", "restart.templates.note",
+         "restart.templates.merchants_moai", "restart.templates.microwaves", "restart.templates.boss_curses"),
+        _values, strict=True,
+    ))

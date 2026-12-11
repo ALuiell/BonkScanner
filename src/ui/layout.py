@@ -20,7 +20,6 @@ import os
 from functools import partial
 
 from ui.footer import build_footer
-from ui.guides.guide_locale import message as guide_message
 from ui.guides.shortcuts import guide_button
 from ui.log_view import LogView
 from ui.scanner_toggle import ScannerToggle
@@ -1305,10 +1304,10 @@ def _build_header_controls(app, controls):
     bind_text(app.help_btn, "common.help", method="setToolTip")
     app.help_btn.clicked.connect(app.open_help_dialog)
 
-    controls.addWidget(app.help_btn)
-    tour = guide_button(lambda: guide_message("guide.tour"), lambda: guide_message("guide.open_tour"))
+    tour = guide_button("welcome")
     tour.clicked.connect(lambda: app.open_quick_guide("welcome"))
     controls.addWidget(tour)
+    controls.addWidget(app.help_btn)
     controls.addWidget(app.settings_btn)
 
 
