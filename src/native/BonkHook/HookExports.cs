@@ -73,13 +73,10 @@ internal static unsafe class HookExports
     private static IntPtr _systemSingleClass;
     private static int _installed;
     private static int _restartRunRequested;
-    private static int _pauseRequested;
-    private static int _pauseResult;
-    private static int _pauseInFlight;
-    private static int _toggleSettingRequest;
-    private static int _toggleSettingResult;
-    private static int _getSettingRequest;
-    private static int _getSettingResult;
+    private static readonly object RestartGate = new();
+    private static readonly MainThreadRequestQueue GameRequests = new(
+        () => Volatile.Read(ref _installed) == HookStateReady
+    );
 
     [UnmanagedCallersOnly(EntryPoint = "Initialize")]
     public static uint Initialize(IntPtr _)
@@ -266,14 +263,11 @@ internal static unsafe class HookExports
                 return FailUninitialize(251);
             }
 
-            Interlocked.Exchange(ref _restartRunRequested, 0);
-            Interlocked.Exchange(ref _pauseRequested, 0);
-            Interlocked.Exchange(ref _pauseResult, 0);
-            Interlocked.Exchange(ref _pauseInFlight, 0);
-            Interlocked.Exchange(ref _toggleSettingRequest, 0);
-            Interlocked.Exchange(ref _toggleSettingResult, 0);
-            Interlocked.Exchange(ref _getSettingRequest, 0);
-            Interlocked.Exchange(ref _getSettingResult, 0);
+            lock (RestartGate)
+            {
+                Interlocked.Exchange(ref _restartRunRequested, 0);
+            }
+            GameRequests.CancelQueued();
             Volatile.Write(ref _installed, HookStateStopped);
             return 0;
         }
@@ -292,115 +286,65 @@ internal static unsafe class HookExports
     [UnmanagedCallersOnly(EntryPoint = "RequestRestartRun")]
     public static uint RequestRestartRun(IntPtr _)
     {
-        if (Volatile.Read(ref _installed) != HookStateReady)
+        lock (RestartGate)
         {
-            return 100;
-        }
+            if (Volatile.Read(ref _installed) != HookStateReady)
+            {
+                return 100;
+            }
 
-        Interlocked.Exchange(ref _restartRunRequested, 1);
-        return 0;
+            Interlocked.Exchange(ref _restartRunRequested, 1);
+            return 0;
+        }
     }
 
     [UnmanagedCallersOnly(EntryPoint = "RequestPause")]
     public static uint RequestPause(IntPtr _)
     {
-        if (Volatile.Read(ref _installed) != HookStateReady)
-        {
-            return 100;
-        }
-        if (Interlocked.CompareExchange(ref _pauseInFlight, 1, 0) != 0)
-        {
-            return 121;
-        }
-
-        try
-        {
-            Interlocked.Exchange(ref _pauseResult, 0);
-            Interlocked.Exchange(ref _pauseRequested, 1);
-            for (int i = 0; i < 200; i++)
-            {
-                int result = Volatile.Read(ref _pauseResult);
-                if (result != 0)
-                {
-                    return (uint)(result == 1 ? 0 : result);
-                }
-                Thread.Sleep(5);
-            }
-
-            Interlocked.CompareExchange(ref _pauseRequested, 0, 1);
-            return 120;
-        }
-        finally
-        {
-            Interlocked.Exchange(ref _pauseInFlight, 0);
-        }
+        uint result = GameRequests.Submit(GameRequestKind.Pause);
+        return result == 1 ? 0 : result;
     }
 
     [UnmanagedCallersOnly(EntryPoint = "ToggleSkipChestAnimation")]
     public static uint ToggleSkipChestAnimation(IntPtr _)
     {
-        return QueueToggleSetting(ToggleSettingSkipChestAnimation);
+        return GameRequests.Submit(GameRequestKind.ToggleSetting, ToggleSettingSkipChestAnimation);
     }
 
     [UnmanagedCallersOnly(EntryPoint = "ToggleAutoSelectUpgrades")]
     public static uint ToggleAutoSelectUpgrades(IntPtr _)
     {
-        return QueueToggleSetting(ToggleSettingAutoSelectUpgrades);
+        return GameRequests.Submit(GameRequestKind.ToggleSetting, ToggleSettingAutoSelectUpgrades);
     }
 
     [UnmanagedCallersOnly(EntryPoint = "ToggleParticlesOpacity")]
     public static uint ToggleParticlesOpacity(IntPtr _)
     {
-        return QueueToggleSetting(ToggleSettingParticlesOpacity);
+        return GameRequests.Submit(GameRequestKind.ToggleSetting, ToggleSettingParticlesOpacity);
     }
 
     [UnmanagedCallersOnly(EntryPoint = "GetSkipChestAnimation")]
     public static uint GetSkipChestAnimation(IntPtr _)
     {
-        return (uint)GetSettingState(ToggleSettingSkipChestAnimation);
+        return GameRequests.Submit(GameRequestKind.ReadSetting, ToggleSettingSkipChestAnimation);
     }
 
     [UnmanagedCallersOnly(EntryPoint = "GetAutoSelectUpgrades")]
     public static uint GetAutoSelectUpgrades(IntPtr _)
     {
-        return (uint)GetSettingState(ToggleSettingAutoSelectUpgrades);
+        return GameRequests.Submit(GameRequestKind.ReadSetting, ToggleSettingAutoSelectUpgrades);
     }
 
     [UnmanagedCallersOnly(EntryPoint = "GetParticlesOpacity")]
     public static uint GetParticlesOpacity(IntPtr _)
     {
-        return (uint)GetSettingState(ToggleSettingParticlesOpacity);
+        return GameRequests.Submit(GameRequestKind.ReadSetting, ToggleSettingParticlesOpacity);
     }
 
     [UnmanagedCallersOnly(EntryPoint = "GetHookSettings")]
     public static uint GetHookSettings(IntPtr _)
     {
-        return (uint)GetSettingState(GetAllSettingsRequest);
-    }
-
-    private static int GetSettingState(int toggleKind)
-    {
-        if (Volatile.Read(ref _installed) != HookStateReady)
-        {
-            return 100;
-        }
-
-        Interlocked.Exchange(ref _getSettingResult, 0);
-        Interlocked.Exchange(ref _getSettingRequest, toggleKind);
-
-        for (int i = 0; i < 200; i++)
-        {
-            int result = Volatile.Read(ref _getSettingResult);
-            if (result != 0)
-            {
-                return result;
-            }
-
-            Thread.Sleep(5);
-        }
-
-        Interlocked.CompareExchange(ref _getSettingRequest, 0, toggleKind);
-        return 120;
+        return GameRequests.Submit(GameRequestKind.ReadSetting, GetAllSettingsRequest);
     }
 
     private static int ReadSettingStateOnMainThread(int toggleKind)
@@ -504,24 +448,7 @@ internal static unsafe class HookExports
 
     private static void DrainMainThreadRequests()
     {
-        if (Interlocked.Exchange(ref _pauseRequested, 0) != 0)
-        {
-            int result;
-            try
-            {
-                result = PauseGameOnMainThread();
-            }
-            catch
-            {
-                result = 139;
-            }
-            Interlocked.Exchange(ref _pauseResult, result);
-        }
-
-        if (Interlocked.Exchange(ref _restartRunRequested, 0) == 0)
-        {
-        }
-        else
+        if (Interlocked.Exchange(ref _restartRunRequested, 0) != 0)
         {
             IntPtr restartRun = _mapControllerRestartRun;
             if (restartRun == IntPtr.Zero)
@@ -540,19 +467,18 @@ internal static unsafe class HookExports
             restartRunFunc(IntPtr.Zero);
         }
 
-        int toggleRequest = Interlocked.Exchange(ref _toggleSettingRequest, 0);
-        if (toggleRequest != 0)
-        {
-            int toggleResult = ToggleSettingOnMainThread(toggleRequest);
-            Interlocked.Exchange(ref _toggleSettingResult, toggleResult);
-        }
+        GameRequests.RunNext(ExecuteGameRequest);
+    }
 
-        int getRequest = Interlocked.Exchange(ref _getSettingRequest, 0);
-        if (getRequest != 0)
+    private static int ExecuteGameRequest(GameRequestKind kind, int setting)
+    {
+        return kind switch
         {
-            int getResult = ReadSettingStateOnMainThread(getRequest);
-            Interlocked.Exchange(ref _getSettingResult, getResult);
-        }
+            GameRequestKind.Pause => PauseGameOnMainThread(),
+            GameRequestKind.ToggleSetting => ToggleSettingOnMainThread(setting),
+            GameRequestKind.ReadSetting => ReadSettingStateOnMainThread(setting),
+            _ => 139,
+        };
     }
 
     private static int PauseGameOnMainThread()
@@ -598,35 +524,6 @@ internal static unsafe class HookExports
         var pause = (delegate* unmanaged<IntPtr, IntPtr, void>)pauseMethod;
         pause(pauseUi, IntPtr.Zero);
         return *(byte*)timeFields != 0 ? 1 : 132;
-    }
-
-    private static uint QueueToggleSetting(int toggleKind)
-    {
-        if (Volatile.Read(ref _installed) != HookStateReady)
-        {
-            return 100;
-        }
-
-        if (toggleKind == 0)
-        {
-            return 110;
-        }
-
-        Interlocked.Exchange(ref _toggleSettingResult, 0);
-        Interlocked.Exchange(ref _toggleSettingRequest, toggleKind);
-
-        for (int i = 0; i < 200; i++)
-        {
-            int result = Volatile.Read(ref _toggleSettingResult);
-            if (result != 0)
-            {
-                return (uint)result;
-            }
-            Thread.Sleep(5);
-        }
-
-        Interlocked.CompareExchange(ref _toggleSettingRequest, 0, toggleKind);
-        return 120;
     }
 
     private static int ToggleSettingOnMainThread(int toggleKind)

@@ -446,7 +446,8 @@ class NativeHookLoader:
             if exit_code != 0:
                 details = {
                     120: "game update did not process the pause request in time",
-                    121: "another pause request is in progress",
+                    121: "another native request is in progress",
+                    123: "the game started the request but its result is unconfirmed",
                     130: "game pause method does not match this version",
                     131: "game pause UI is unavailable",
                     132: "game did not enter pause mode",
@@ -528,6 +529,8 @@ class NativeHookLoader:
                 return True
             if exit_code == 2:
                 return False
+            if exit_code == 123:
+                raise HookLoadError(f"The game started the {label} toggle but has not confirmed the result.")
             raise HookLoadError(f"BonkHook {label} toggle failed with status {exit_code}.")
 
     def _invoke_get_export(self, export_name: bytes, label: str) -> bool:
