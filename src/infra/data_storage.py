@@ -362,8 +362,10 @@ def _iter_tree_files(root: Path) -> Iterable[Path]:
             yield path
 
 
-def _migration_sources(source: Path, component_root: Path) -> tuple[tuple[Path, Path], ...]:
+def _migration_sources(source: Path, component_root: Path | None = None) -> tuple[tuple[Path, Path], ...]:
     pairs: list[tuple[Path, Path]] = []
+    if component_root is None:
+        component_root = source
     component = component_root / INTEGRATION_COMPONENT
     _reject_linked_destination(component_root, component)
     if component.is_file():
