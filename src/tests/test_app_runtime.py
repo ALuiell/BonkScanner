@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from concurrent.futures import Future
+from dataclasses import replace
+import threading
 from pathlib import Path
 
 from types import SimpleNamespace
@@ -325,6 +327,109 @@ class AppRuntimeTests(unittest.TestCase):
         )
         self.assertEqual(deadlines, [deadline, deadline, deadline, deadline, deadline])
         self.assertIs(runtime.shutdown(deadline), report)
+
+    def test_native_hook_shutdown_reports_errors_but_accepts_an_exited_game(self):
+        from infra.hook_loader import HookLoadError, HookProcessNotFoundError
+        from tests.support.scanner import build_run_control
+
+        for failure in (None, HookProcessNotFoundError("gone"), HookLoadError("disconnect failed")):
+            with self.subTest(failure=failure):
+                calls = []
+                control = build_run_control()
+
+                def disconnect():
+                    calls.append("disconnect")
+                    if failure:
+                        raise failure
+
+                control._native_hook_loader = SimpleNamespace(uninitialize=disconnect)
+                ports = replace(_ports(calls, []), begin_native_hook_shutdown=control.begin_native_hook_shutdown)
+                runtime = AppRuntime(_Coordinator(calls), ports)
+                report = runtime.shutdown(ShutdownDeadline.after())
+                self.assertEqual(report.completed, type(failure) is not HookLoadError)
+                if not report.completed:
+                    self.assertEqual(report.errors, (("native_hook", "HookLoadError: disconnect failed"),))
+                self.assertIn("twitch", calls)
+                self.assertIs(runtime.shutdown(ShutdownDeadline.after()), report)
+                self.assertEqual(calls.count("disconnect"), 1)
+
+    def test_native_hook_shutdown_bounds_lock_wait_and_disconnect(self):
+        from tests.support.scanner import build_run_control
+
+        for blocked in ("provider", "disconnect"):
+            with self.subTest(blocked=blocked):
+                control = build_run_control()
+                ready, release, detached = threading.Event(), threading.Event(), threading.Event()
+
+                def hold_provider():
+                    with control._provider_lock:
+                        ready.set()
+                        release.wait(5)
+
+                def disconnect():
+                    if blocked == "disconnect":
+                        release.wait(5)
+                    detached.set()
+
+                control._native_hook_loader = SimpleNamespace(uninitialize=disconnect)
+                ports = replace(_ports([], []), begin_native_hook_shutdown=control.begin_native_hook_shutdown)
+                runtime = AppRuntime(_Coordinator([]), ports)
+                if blocked == "provider":
+                    worker = threading.Thread(target=hold_provider)
+                    worker.start()
+                    self.assertTrue(ready.wait(2))
+                try:
+                    report = runtime.shutdown(ShutdownDeadline.after(0.05))
+                    self.assertLess(report.elapsed_ms, 1000)
+                    self.assertFalse(report.completed)
+                    self.assertEqual(report.timed_out_resources, ("native_hook",))
+                    self.assertTrue(control._native_hook_stopped)
+                    self.assertFalse(detached.is_set())
+                finally:
+                    release.set()
+                    if blocked == "provider":
+                        worker.join(2)
+                self.assertTrue(detached.wait(2))
+
+    def test_unused_native_hook_does_not_time_out_with_an_expired_deadline(self):
+        from tests.support.scanner import build_run_control
+
+        control = build_run_control()
+        ports = replace(_ports([], []), begin_native_hook_shutdown=control.begin_native_hook_shutdown)
+        runtime = AppRuntime(_Coordinator([]), ports)
+        ready, release = threading.Event(), threading.Event()
+
+        def keyboard_restart():
+            with control._provider_lock:
+                ready.set()
+                release.wait(5)
+
+        worker = threading.Thread(target=keyboard_restart)
+        worker.start()
+        try:
+            self.assertTrue(ready.wait(2))
+            self.assertTrue(runtime.shutdown(ShutdownDeadline.after(0)).completed)
+            self.assertTrue(control._native_hook_stopped)
+        finally:
+            release.set()
+            worker.join(2)
+
+    def test_shutdown_retries_a_failed_settings_disconnect(self):
+        from unittest.mock import Mock
+        from infra.hook_loader import HookLoadError
+        from tests.support.scanner import build_run_control
+
+        control = build_run_control()
+        detach = Mock(side_effect=[HookLoadError("busy"), None])
+        control._native_hook_loader = SimpleNamespace(uninitialize=detach)
+        control.apply_run_control_mode()
+        detach.assert_called_once_with()
+        self.assertTrue(control.is_keyboard_run_control_active())
+        ports = replace(_ports([], []), begin_native_hook_shutdown=control.begin_native_hook_shutdown)
+        runtime = AppRuntime(_Coordinator([]), ports)
+        self.assertTrue(runtime.shutdown(ShutdownDeadline.after()).completed)
+        self.assertEqual(detach.call_count, 2)
+        self.assertIsNone(control._native_hook_loader)
 
     def test_shutdown_reports_a_stuck_worker(self) -> None:
         calls: list[str] = []

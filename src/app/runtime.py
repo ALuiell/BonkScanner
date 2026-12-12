@@ -60,7 +60,7 @@ class AppRuntimePorts:
     close_overlay_server: Callable[..., Any]
     roll_analytics_collection_active: Callable[[], bool] = lambda: False
     post_to_ui: Callable[[Callable[[], None]], bool] | None = None
-    stop_native_hook: Callable[[], Any] | None = None
+    begin_native_hook_shutdown: Callable[[], Future[None] | None] | None = None
 
 
 class AppRuntime:
@@ -506,8 +506,10 @@ class AppRuntime:
         )
         if scanner_result is False:
             timed_out.append("scanner")
-        if self.ports.stop_native_hook is not None:
-            self._step("native_hook", self.ports.stop_native_hook)
+        if self.ports.begin_native_hook_shutdown is not None:
+            hook = self._step("native_hook", self.ports.begin_native_hook_shutdown)
+            if hook is not None and self._wait_shutdown_job("native_hook", hook, deadline):
+                self._step("native_hook", hook.result)
         twitch_result = self._step(
             "twitch", lambda: self._with_deadline(self.ports.stop_twitch, deadline)
         )

@@ -22,6 +22,7 @@ import ctypes
 import os
 import threading
 import time
+from concurrent.futures import Future
 from ctypes import wintypes
 from contextlib import contextmanager
 from typing import Any, Callable
@@ -107,6 +108,7 @@ class RunControl:
         self._native_hook_loader: NativeHookLoader | None = None
         self._native_hook_error: str | None = None
         self._native_hook_stopped = False
+        self._native_hook_disconnect_pending = False
         self._toggle_lock = threading.Lock()
         self._pending_toggles: set[str] = set()
         self._hotkey_generation = 0
@@ -138,7 +140,9 @@ class RunControl:
 
     def apply_run_control_mode(self, *, detach_hooks: bool = True) -> None:
         with self._provider_lock:
-            allowed = os.name == "nt" and not self._native_hook_stopped and self._has_native_hook_access()
+            if self._native_hook_stopped:
+                return
+            allowed = os.name == "nt" and self._has_native_hook_access()
             use_native_restart = allowed and bool(getattr(config, "NATIVE_HOOK_ENABLED", False))
             use_native_hotkeys = self._game_setting_hotkeys_enabled()
             if use_native_restart or use_native_hotkeys:
@@ -151,13 +155,18 @@ class RunControl:
                         )
                     return
             elif detach_hooks or not allowed:
-                self._disconnect_native_hook()
+                try:
+                    self._disconnect_native_hook()
+                except HookLoadError as exc:
+                    self._log(f"[WAIT] Could not disconnect native hook: {exc}", tag="warning")
             self.enable_keyboard_run_control()
 
     def _ensure_native_hook_loader(self) -> NativeHookLoader | None:
-        if self._native_hook_loader is not None:
-            return self._native_hook_loader
         try:
+            if self._native_hook_disconnect_pending:
+                self._disconnect_native_hook()
+            if self._native_hook_loader is not None:
+                return self._native_hook_loader
             # Only the bundled helper for the supported game is eligible.
             loader = NativeHookLoader("Megabonk.exe", base_path=paths.source_path())
             if not loader.dll_path.is_file():
@@ -169,23 +178,51 @@ class RunControl:
             return None
         self._native_hook_error = None
         self._native_hook_loader = loader
+        # Shutdown may have started during construction. The loader has
+        # not touched the game yet, so it is safe to discard it here.
+        if self._native_hook_stopped:
+            self._native_hook_loader = None
+            return None
         return loader
 
     def _disconnect_native_hook(self) -> None:
-        loader, self._native_hook_loader = self._native_hook_loader, None
+        loader = self._native_hook_loader
         if loader is None:
             return
+        # uninitialize closes the loader to new requests even on failure.
+        # Retain it only for cleanup until detach or process exit is confirmed.
+        self._native_hook_disconnect_pending = True
         try:
             loader.uninitialize()
         except HookProcessNotFoundError:
             pass
-        except HookLoadError as exc:
-            self._log(f"[WAIT] Could not disconnect native hook: {exc}", tag="warning")
+        self._native_hook_loader = None
+        self._native_hook_disconnect_pending = False
 
     def stop_native_hook(self) -> None:
+        self._native_hook_stopped = True
         with self._provider_lock:
-            self._native_hook_stopped = True
             self._disconnect_native_hook()
+
+    def begin_native_hook_shutdown(self) -> Future[None] | None:
+        # Close admission before waiting for either an in-flight command or
+        # the game itself. AppRuntime bounds both waits with the same deadline.
+        self._native_hook_stopped = True
+        if self._native_hook_loader is None:
+            return None
+
+        result = Future()
+
+        def disconnect() -> None:
+            try:
+                self.stop_native_hook()
+            except Exception as exc:
+                result.set_exception(exc)
+            else:
+                result.set_result(None)
+
+        threading.Thread(target=disconnect, name="BonkHook-shutdown", daemon=True).start()
+        return result
 
     @contextmanager
     def locked_run_control_provider(self):
@@ -467,7 +504,11 @@ class RunControl:
         return self.foreground_game_process_id(process_name) is not None
 
     def is_hook_run_control_active(self) -> bool:
-        return isinstance(self.run_control_provider, HookRunControlProvider) and self._has_native_hook_access()
+        return (
+            not self._native_hook_stopped
+            and isinstance(self.run_control_provider, HookRunControlProvider)
+            and self._has_native_hook_access()
+        )
 
     def restart_focus_ready(self, process_name: str) -> bool:
         return self.is_hook_run_control_active() or self.is_game_window_active(process_name)

@@ -284,13 +284,20 @@ class Scanner:
         count on the way out.
         """
         deadline = deadline or ShutdownDeadline.after(12.0)
-        with self._restart_lock:
+        # A native restart can hold this lock while waiting for the game.
+        if not self._restart_lock.acquire(timeout=deadline.remaining_seconds()):
+            self.stop_event.set()
+            self.scan_event.set()
+            return False
+        try:
             self._start_pending = False
             self._stop_pending = True
             self.is_running = False
             self.stop_event.set()
             self.scan_event.set()
             self._break_reroll_sequence()
+        finally:
+            self._restart_lock.release()
         self._flush_total_rerolls(force=True)
         worker = self.scanner_thread
         if worker is None:

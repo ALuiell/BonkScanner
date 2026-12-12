@@ -317,7 +317,7 @@ class MegabonkApp:
             roll_analytics_collection_active=self.roll_analytics_collection_active,
             log=self.log,
             stop_hotkeys=lambda: self._run_control.stop_hotkeys(),
-            stop_native_hook=lambda: self._run_control.stop_native_hook(),
+            begin_native_hook_shutdown=lambda: self._run_control.begin_native_hook_shutdown(),
             stop_in_game_overlay=self.shutdown_in_game_overlay,
             stop_scanner=lambda deadline: self._scanner.shutdown(deadline),
             stop_twitch=self.stop_twitch_bot,

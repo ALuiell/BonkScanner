@@ -2038,6 +2038,30 @@ class SessionStatsTests(unittest.TestCase):
         self.assertTrue(scanner.scan_event.is_set())
         save_config.assert_called_once_with(config.user_config)
 
+    def test_shutdown_times_out_when_a_restart_holds_the_lock(self) -> None:
+        from app.shutdown import ShutdownDeadline
+
+        scanner = build_scanner()
+        ready, release = threading.Event(), threading.Event()
+
+        def restart():
+            with scanner._restart_lock:
+                ready.set()
+                release.wait(5)
+
+        worker = threading.Thread(target=restart)
+        worker.start()
+        try:
+            self.assertTrue(ready.wait(2))
+            deadline = ShutdownDeadline.after(0.05)
+            self.assertFalse(scanner.shutdown(deadline))
+            self.assertLess(deadline.elapsed_ms(), 1000)
+            self.assertTrue(scanner.stop_event.is_set())
+            self.assertTrue(scanner.scan_event.is_set())
+        finally:
+            release.set()
+            worker.join(2)
+
     def test_shutdown_joins_a_live_scanner_worker(self) -> None:
         scanner = build_scanner()
 

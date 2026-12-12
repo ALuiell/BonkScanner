@@ -150,6 +150,24 @@ class ConfigRepositoryTests(unittest.TestCase):
                         config_existed=previous["existed"],
                     )
 
+    def test_only_explicit_json_true_enables_each_native_option(self) -> None:
+        restart = "NATIVE_HOOK_ENABLED"
+        hotkeys = "NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED"
+        with patch.dict(vars(config), user_config={}), patch.object(
+            config, "get_game_reset_time", return_value=None
+        ), patch.object(config, "cleanup_legacy_native_hook_cache"):
+            for value in (False, "false", "0", "true", 1, None, [], {"enabled": True}):
+                for enabled, disabled in ((restart, hotkeys), (hotkeys, restart)):
+                    with self.subTest(value=value, enabled=enabled):
+                        config._apply_loaded_config({enabled: True, disabled: value}, config_existed=True)
+                        self.assertIs(getattr(config, enabled), True)
+                        self.assertIs(getattr(config, disabled), False)
+                        self.assertIs(config.user_config[enabled], True)
+                        self.assertIs(config.user_config[disabled], False)
+            config._apply_loaded_config({}, config_existed=False)
+            self.assertIs(config.NATIVE_HOOK_ENABLED, False)
+            self.assertIs(config.NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED, False)
+
     def test_legacy_vod_index_moves_to_its_own_cache_file(self) -> None:
         previous = deepcopy(config.user_config)
         with tempfile.TemporaryDirectory() as directory:
