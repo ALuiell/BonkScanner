@@ -1211,7 +1211,7 @@ class FocusWaitTests(unittest.TestCase):
 
         loader = SimpleNamespace(request_pause=Mock())
         run_control = build_run_control(provider=HookRunControlProvider(loader))
-        run_control._has_native_hook_access = lambda: True
+        run_control._has_native_restart_access = lambda: True
         run_control.is_game_window_active = lambda _name: False
         run_control.bring_game_window_to_front = Mock(side_effect=AssertionError("unexpected focus request"))
         keyboard = FakeKeyboardModule()
@@ -1223,13 +1223,89 @@ class FocusWaitTests(unittest.TestCase):
         loader.request_pause.assert_called_once_with()
         self.assertEqual(keyboard.press_and_release_calls, [])
 
+    def test_free_game_hotkeys_survive_premium_changes_without_unlocking_restart(self):
+        keyboard = FakeKeyboardModule()
+        control = build_run_control()
+        control.is_game_window_active = lambda _name: False
+        access = Mock(return_value=False)
+        control._has_native_restart_access = access
+        loader = Mock()
+        control._native_hook_loader = loader
+        actions = {
+            "f11": loader.toggle_skip_chest_animation,
+            "f10": loader.toggle_auto_select_upgrades,
+            "f7": loader.toggle_particles_opacity,
+        }
+        with (
+            patch.object(gui_run_control, "keyboard", keyboard),
+            patch.object(gui_run_control, "os", SimpleNamespace(name="nt")),
+            patch.multiple(config, NATIVE_HOOK_ENABLED=False,
+                           NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED=True,
+                           TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY="f11",
+                           TOGGLE_AUTO_SELECT_UPGRADES_HOTKEY="f10",
+                           TOGGLE_PARTICLES_OPACITY_HOTKEY="f7"),
+            patch.object(config, "profile_read_only_reason", return_value=""),
+        ):
+            control.apply_run_control_mode()
+            control.setup_hotkeys()
+            self.addCleanup(control.stop_hotkeys)
+            access.assert_not_called()
+            self.assertTrue(control.is_keyboard_run_control_active())
+            self.assertFalse(control.restart_focus_ready(PROCESS_NAME))
+            callback, = keyboard.hook_calls
+
+            def fire(key):
+                completed = threading.Event()
+                actions[key].side_effect = completed.set
+                for event in ("down", "up"):
+                    callback(SimpleNamespace(scan_code=keyboard.key_to_scan_codes(key)[0], event_type=event))
+                self.assertTrue(completed.wait(2))
+                actions[key].assert_called_once_with()
+
+            fire("f11")
+            # A saved Premium preference alone cannot enable native restart.
+            config.NATIVE_HOOK_ENABLED = True
+            control.apply_run_control_mode()
+            self.assertTrue(control.is_keyboard_run_control_active())
+            access.return_value = True
+            control.on_supporter_access_changed()
+            self.assertTrue(control.restart_focus_ready(PROCESS_NAME))
+            access.return_value = False
+            with control.locked_run_control_provider() as provider:
+                self.assertIsInstance(provider, KeyboardRunControlProvider)
+            self.assertFalse(control.restart_focus_ready(PROCESS_NAME))
+            fire("f10")
+            access.return_value = True
+            control.on_supporter_access_changed()
+            access.return_value = False
+            control.on_supporter_access_changed()
+            self.assertTrue(control.is_keyboard_run_control_active())
+            fire("f7")
+            self.assertEqual(len(keyboard.hook_calls), 1)
+            loader.uninitialize.assert_not_called()
+            loader.request_restart_run.assert_not_called()
+            config.NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED = False
+            control.apply_run_control_mode()
+            loader.uninitialize.assert_called_once_with()
+
+    def test_read_only_profile_cannot_use_free_game_hotkeys(self):
+        control = build_run_control()
+        with (
+            patch.object(config, "NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED", True),
+            patch.object(config, "profile_read_only_reason", return_value="profile in use"),
+            patch.object(gui_run_control, "NativeHookLoader") as loader,
+        ):
+            self.assertFalse(control._game_setting_hotkeys_enabled())
+            control.apply_run_control_mode()
+            loader.assert_not_called()
+
     def test_expired_native_access_restores_keyboard_provider(self) -> None:
         from infra.hook_run_control import HookRunControlProvider
 
         loader = SimpleNamespace(uninitialize=Mock())
         run_control = build_run_control(provider=HookRunControlProvider(loader))
         run_control._native_hook_loader = loader
-        run_control._has_native_hook_access = lambda: False
+        run_control._has_native_restart_access = lambda: False
 
         with run_control.locked_run_control_provider() as provider:
             self.assertIsInstance(provider, KeyboardRunControlProvider)

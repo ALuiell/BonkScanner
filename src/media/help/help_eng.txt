@@ -215,7 +215,7 @@ the middle of a run does not announce a ring that was already in the inventory.
 
 Hotkeys
 -------
-Configure shortcuts in Settings → Hotkeys. The optional Premium game-setting shortcuts can work in the background. F11 toggles skipping chest animations, F10 toggles automatic level-up, and F7 toggles particle opacity.
+Configure shortcuts in Settings → Hotkeys. Game setting hotkeys are free and work even when another window is active. Enable them separately from background restart. By default, F11 toggles skipping chest animations, F10 toggles automatic level-up, and F7 toggles particle opacity.
 
 `Settings → Hotkeys` includes:
 - `Scan Hotkey`

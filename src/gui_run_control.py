@@ -77,7 +77,7 @@ class RunControl:
         player_movement: Callable[[], None],
         toggle_recording: Callable[[], None],
         toggle_overlay_edit: Callable[[], None] | None,
-        has_native_hook_access: Callable[[], bool] = lambda: False,
+        has_native_restart_access: Callable[[], bool] = lambda: False,
     ) -> None:
         # Seven ports, and the three that are *not* here are the measurement.
         # Run control reached for `update_status_ui`, `is_ready_to_start` and
@@ -103,7 +103,7 @@ class RunControl:
         # is conditional at all, so it is `None` or a callable here and the
         # trace counts the bindings.
         self._toggle_overlay_edit = toggle_overlay_edit
-        self._has_native_hook_access = has_native_hook_access
+        self._has_native_restart_access = has_native_restart_access
         self._provider_lock = threading.RLock()
         self._native_hook_loader: NativeHookLoader | None = None
         self._native_hook_error: str | None = None
@@ -112,7 +112,6 @@ class RunControl:
         self._toggle_lock = threading.Lock()
         self._pending_toggles: set[str] = set()
         self._hotkey_generation = 0
-        self._hotkey_game_settings_bound = False
 
         self.run_control_provider = None
         self._hotkey_manager = None
@@ -127,23 +126,25 @@ class RunControl:
 
     def on_supporter_access_changed(self, _state=None) -> None:
         self.apply_run_control_mode()
-        if self._hotkey_game_settings_bound != self._game_setting_hotkeys_enabled():
-            self.setup_hotkeys()
 
     def _game_setting_hotkeys_enabled(self) -> bool:
         return (
             os.name == "nt"
             and not self._native_hook_stopped
             and bool(getattr(config, "NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED", False))
-            and self._has_native_hook_access()
+            and not config.profile_read_only_reason()
         )
 
     def apply_run_control_mode(self, *, detach_hooks: bool = True) -> None:
         with self._provider_lock:
             if self._native_hook_stopped:
                 return
-            allowed = os.name == "nt" and self._has_native_hook_access()
-            use_native_restart = allowed and bool(getattr(config, "NATIVE_HOOK_ENABLED", False))
+            # Sharing the loader with free shortcuts does not grant background restart.
+            use_native_restart = (
+                os.name == "nt"
+                and config.NATIVE_HOOK_ENABLED
+                and self._has_native_restart_access()
+            )
             use_native_hotkeys = self._game_setting_hotkeys_enabled()
             if use_native_restart or use_native_hotkeys:
                 loader = self._ensure_native_hook_loader()
@@ -154,7 +155,7 @@ class RunControl:
                             loader, expected_pid=self.attached_game_process_id
                         )
                     return
-            elif detach_hooks or not allowed:
+            elif detach_hooks or (self._native_hook_loader is not None and not self._has_native_restart_access()):
                 try:
                     self._disconnect_native_hook()
                 except HookLoadError as exc:
@@ -232,7 +233,7 @@ class RunControl:
                 if self._native_hook_stopped:
                     yield None
                     return
-                if not self._has_native_hook_access():
+                if not self._has_native_restart_access():
                     # Cached entitlement can expire without a state callback.
                     self.apply_run_control_mode()
                     provider = self.run_control_provider
@@ -285,7 +286,6 @@ class RunControl:
     def setup_hotkeys(self):
         self._hotkey_generation += 1
         generation = self._hotkey_generation
-        self._hotkey_game_settings_bound = False
         guard_enabled = bool(
             getattr(config, "STOP_SCANNING_ON_PLAYER_MOVEMENT", True)
         )
@@ -321,8 +321,7 @@ class RunControl:
                     getattr(config, "IN_GAME_OVERLAY_EDIT_HOTKEY", "f9"),
                     self.hotkey_toggle_in_game_overlay_edit
                 ))
-            use_game_settings = self._game_setting_hotkeys_enabled()
-            if use_game_settings:
+            if self._game_setting_hotkeys_enabled():
                 bindings.extend(
                     HotkeyBinding(
                         getattr(config, setting, default),
@@ -341,7 +340,6 @@ class RunControl:
                 )
             manager.start(tuple(bindings))
             self._hotkey_manager = manager
-            self._hotkey_game_settings_bound = use_game_settings
             self.player_movement_guard_available = True
         except Exception as exc:
             self.player_movement_guard_available = not guard_enabled
@@ -360,7 +358,6 @@ class RunControl:
     # a class left a list, which is what caught step 22b.
     def stop_hotkeys(self):
         self._hotkey_generation += 1
-        self._hotkey_game_settings_bound = False
         manager = getattr(self, "_hotkey_manager", None)
         if manager is None:
             return
@@ -507,7 +504,7 @@ class RunControl:
         return (
             not self._native_hook_stopped
             and isinstance(self.run_control_provider, HookRunControlProvider)
-            and self._has_native_hook_access()
+            and self._has_native_restart_access()
         )
 
     def restart_focus_ready(self, process_name: str) -> bool:
@@ -789,7 +786,7 @@ def build_run_control(app: Any) -> RunControl:
         # decision at the composition root instead of a `hasattr` that nothing
         # would report on if it went false.
         toggle_overlay_edit=lambda: app.hotkey_toggle_in_game_overlay_edit(),
-        has_native_hook_access=lambda: (
+        has_native_restart_access=lambda: (
             not config.profile_read_only_reason() and app.has_premium_feature("native_hook")
         ),
     )

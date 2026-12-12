@@ -139,7 +139,7 @@ Paramètres, données et mises à jour
 ----------------------------------
 Les raccourcis contrôlent l’analyse, le redémarrage, l’enregistrement et la disposition en jeu. Le démarrage automatique de l’enregistrement s’active lorsqu’une partie est détectée. Le démarrage automatique de la surimpression se règle dans son propre onglet.
 
-Configurez les raccourcis dans l’onglet Raccourcis. Les raccourcis Premium pour les réglages du jeu fonctionnent aussi en arrière-plan. F11 active ou désactive le saut des animations de coffre, F10 la sélection automatique à la montée de niveau et F7 l’opacité des particules.
+Configurez les raccourcis dans l’onglet Raccourcis. Les raccourcis des paramètres du jeu sont gratuits et fonctionnent aussi en arrière-plan. Activez-les indépendamment du redémarrage en arrière-plan. Par défaut, F11 active ou désactive le saut des animations de coffre, F10 la sélection automatique à la montée de niveau et F7 l’opacité des particules.
 
 Avec Premium, activez le redémarrage en arrière-plan dans l’onglet Redémarrage. La recherche continue après Alt+Tab et met le jeu en pause sur une carte correspondante.
 

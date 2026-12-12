@@ -139,7 +139,7 @@ Configurações, dados e atualizações
 ----------------------------------
 Os atalhos controlam o escaneamento, o reinício, a gravação e a edição da sobreposição no jogo. A gravação automática começa quando uma partida é detectada. A inicialização automática da sobreposição é configurada na própria aba.
 
-Os atalhos podem ser alterados na aba Atalhos. Os atalhos Premium das configurações do jogo funcionam em segundo plano. F11 alterna o pulo das animações de baús, F10 a seleção automática ao subir de nível e F7 a opacidade das partículas.
+Os atalhos podem ser alterados na aba Atalhos. Os atalhos das configurações do jogo são gratuitos e funcionam em segundo plano. Você pode ativá-los separadamente do reinício em segundo plano. Por padrão, F11 alterna o pulo das animações de baús, F10 a seleção automática ao subir de nível e F7 a opacidade das partículas.
 
 Com Premium, ative o reinício em segundo plano na aba Reinício. A busca continua depois de Alt+Tab e pausa a partida ao encontrar um mapa que atende aos filtros.
 
