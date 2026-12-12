@@ -19,6 +19,8 @@ def test_layout_requests_reuse_snapshot_until_card_changes(appearance):
                              Mock(), Mock(), Mock())
     support = provider.create_support(context)
     support.logs.hide()
+    # The shared clock may already have ticked while the window was opening.
+    clock.time = 0.0
     support.start(thank_you=True)
     exit_start = support.total_seconds - CARD_EXIT
     with patch.object(support.crumble, "capture", wraps=support.crumble.capture) as capture:

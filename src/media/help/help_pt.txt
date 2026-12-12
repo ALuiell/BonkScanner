@@ -145,7 +145,7 @@ Após a confirmação, o BonkScanner carrega o componente de integração no Meg
 
 Com Premium, ative o reinício em segundo plano na aba Reinício. A busca continua depois de Alt+Tab e pausa a partida ao encontrar um mapa que atende aos filtros.
 
-Os designs Original e Halloween são gratuitos. Um perfil novo usa Halloween; uma escolha anterior é preservada. Salvar aplica o design imediatamente e Cancelar descarta a mudança. O design da área de trabalho não altera o OBS nem os widgets do jogo e não muda automaticamente pela data.
+Os temas Original, Halloween e Christmas são gratuitos. Novos perfis usam Christmas por padrão. Os perfis existentes mudam para Christmas uma única vez, na primeira inicialização após a atualização de fim de ano. Depois disso, o aplicativo salva sua escolha. Salvar aplica o design imediatamente e Cancelar descarta a mudança. O design da área de trabalho não altera o OBS nem os widgets do jogo e não muda automaticamente pela data.
 
 No Halloween, as animações do cabeçalho e da teia são coordenadas. Elas pausam quando o aplicativo fica inativo ou minimizado. As mensagens de apoio deixam oito segundos de leitura depois de aparecerem. Usuários Premium recebem um agradecimento no máximo uma vez a cada 24 horas; o intervalo é preservado entre reinicializações e mudanças de design.
 

@@ -479,6 +479,7 @@ def test_christmas_support_prepares_breakup_and_reuses_snapshot(appearance):
                              Mock(), Mock(), Mock())
     presentation = provider.create_support(context)
     presentation.logs.hide()
+    clock.time = 0.0  # All frame times below are relative to start().
     presentation.start(thank_you=True)
     exit_start = 5.5 - CARD_EXIT
     for elapsed in (exit_start - .2, exit_start - .08, exit_start + .15):

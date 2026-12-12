@@ -145,7 +145,7 @@ Tras tu confirmación, BonkScanner carga el componente de integración en MegaBo
 
 Con Premium, activa el reinicio en segundo plano en la pestaña Reinicio. La búsqueda sigue tras pulsar Alt+Tab y pausa el juego al encontrar un mapa que cumple las condiciones.
 
-Los diseños Original y Halloween son gratuitos. Un perfil nuevo utiliza Halloween; se conserva cualquier elección anterior. Guardar aplica el diseño inmediatamente y Cancelar descarta el cambio. El diseño de escritorio no cambia OBS ni los widgets del juego y no se modifica automáticamente según la fecha.
+Los temas Original, Halloween y Christmas son gratuitos. Los perfiles nuevos usan Christmas de forma predeterminada. Los perfiles existentes cambian a Christmas una sola vez al iniciar la aplicación por primera vez tras la actualización de temporada. A partir de entonces se guarda el tema elegido. Guardar aplica el diseño inmediatamente y Cancelar descarta el cambio. El diseño de escritorio no cambia OBS ni los widgets del juego y no se modifica automáticamente según la fecha.
 
 En Halloween, las animaciones del encabezado y la telaraña están coordinadas y se pausan cuando la aplicación está inactiva o minimizada. Los mensajes de apoyo dejan ocho segundos de lectura después de aparecer. Los usuarios Premium reciben un agradecimiento como máximo una vez cada 24 horas; ese intervalo se conserva entre reinicios y cambios de diseño.
 
