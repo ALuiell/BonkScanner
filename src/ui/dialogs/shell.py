@@ -146,6 +146,13 @@ def dialog_body(
     return body
 
 
+def expand_dialog_height(dialog: QDialog, height: int) -> None:
+    """Grow a dialog for content that needs extra vertical space."""
+    available_height = dialog.screen().availableGeometry().height() - 80
+    if dialog.height() < min(height, available_height):
+        dialog.resize(dialog.width(), min(height, available_height))
+
+
 def dialog_footer(
     dialog: QDialog,
     *,

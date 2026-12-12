@@ -43,9 +43,20 @@ def _halloween_options(preset):
     return validate(preset)
 
 
+def _christmas_provider(host, package):
+    from ui.themes.providers.christmas import ChristmasProvider
+    return ChristmasProvider(host, package)
+
+
+def _christmas_options(preset):
+    from ui.themes.providers.christmas import validate_options
+    return validate_options(preset)
+
+
 _PROVIDERS: dict[str, ProviderDefinition] = {
     "none": ProviderDefinition(_palette_provider, _palette_options),
     "halloween": ProviderDefinition(_halloween_provider, _halloween_options),
+    "christmas": ProviderDefinition(_christmas_provider, _christmas_options),
 }
 
 

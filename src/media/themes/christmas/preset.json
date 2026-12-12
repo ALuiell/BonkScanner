@@ -1,0 +1,142 @@
+{
+  "schema_version": 1,
+  "version": "1",
+  "id": "christmas",
+  "name": "Christmas",
+  "runtime_provider": "christmas",
+  "description": "Dark ice surfaces, snow-globe logo, white icicle lights and a reclining Christmas skeleton.",
+  "color_map": {
+    "#0E1217": "#101925",
+    "#101419": "#172332",
+    "#0B0F14": "#0D1723",
+    "#141A22": "#1B2A3C",
+    "#10141B": "#101925",
+    "#131A23": "#172332",
+    "#0B1220": "#0D1723",
+    "#111827": "#172332",
+    "#111923": "#172332",
+    "#11171E": "#172332",
+    "#0D1824": "#1D3042",
+    "#192C40": "#21374C",
+    "#1B222B": "#263D50",
+    "#2A3542": "#304258",
+    "#2E3A48": "#3C576E",
+    "#263241": "#304258",
+    "#26313E": "#304258",
+    "#263740": "#304258",
+    "#202A35": "#263D50",
+    "#232B36": "#263D50",
+    "#202832": "#263D50",
+    "#38495E": "#577488",
+    "#24415F": "#355C73",
+    "#1F2937": "#1B2A3C",
+    "#2B3648": "#304258",
+    "#243042": "#263D50",
+    "#1B2433": "#263D50",
+    "#EDF1F5": "#E9F3FC",
+    "#E5E7EB": "#E9F3FC",
+    "#D7DEE8": "#D7E7F1",
+    "#B9C2CE": "#AEC3D5",
+    "#8A94A3": "#98ACC3",
+    "#98A7BA": "#98ACC3",
+    "#5C6675": "#687F96",
+    "#64748B": "#819AB1",
+    "#65758B": "#819AB1",
+    "#2F6FB0": "#336A88",
+    "#3E82C6": "#4388A8",
+    "#3781CE": "#4388A8",
+    "#276099": "#2A536D",
+    "#1F6AA5": "#336A88",
+    "#2A80C0": "#4388A8",
+    "#3B82F6": "#4F91B0"
+  },
+  "neutral_color_map": {
+    "#0E1217": "#101925",
+    "#101419": "#172332",
+    "#0B0F14": "#0D1723",
+    "#141A22": "#1B2A3C",
+    "#10141B": "#101925",
+    "#131A23": "#172332",
+    "#0B1220": "#0D1723",
+    "#111827": "#172332",
+    "#111923": "#172332",
+    "#11171E": "#172332",
+    "#0D1824": "#1D3042",
+    "#192C40": "#21374C",
+    "#1B222B": "#263D50",
+    "#2A3542": "#304258",
+    "#2E3A48": "#3C576E",
+    "#263241": "#304258",
+    "#26313E": "#304258",
+    "#263740": "#304258",
+    "#202A35": "#263D50",
+    "#232B36": "#263D50",
+    "#202832": "#263D50",
+    "#38495E": "#577488",
+    "#24415F": "#355C73",
+    "#1F2937": "#1B2A3C",
+    "#2B3648": "#304258",
+    "#243042": "#263D50",
+    "#1B2433": "#263D50",
+    "#EDF1F5": "#E9F3FC",
+    "#E5E7EB": "#E9F3FC",
+    "#D7DEE8": "#D7E7F1",
+    "#B9C2CE": "#AEC3D5",
+    "#8A94A3": "#98ACC3",
+    "#98A7BA": "#98ACC3",
+    "#5C6675": "#687F96",
+    "#64748B": "#819AB1",
+    "#65758B": "#819AB1"
+  },
+  "qt_palette": {
+    "Window": "#101925",
+    "Base": "#0D1723",
+    "AlternateBase": "#1B2A3C",
+    "Button": "#21374C",
+    "WindowText": "#E9F3FC",
+    "Text": "#E9F3FC",
+    "ButtonText": "#E9F3FC",
+    "Highlight": "#336A88",
+    "HighlightedText": "#E9F3FC"
+  },
+  "assets": {
+    "skeleton": {
+      "path": "assets/skeleton.png",
+      "required": true
+    },
+    "templates-winter": {
+      "path": "assets/templates-winter.svg",
+      "required": true
+    },
+    "santa-sleigh": {
+      "path": "assets/santa-sleigh.svg",
+      "required": true
+    },
+    "header-tree": {
+      "path": "assets/header-tree.png",
+      "required": true
+    },
+    "support-bauble": {
+      "path": "assets/support-bauble.png",
+      "required": true
+    },
+    "premium-frost": {
+      "path": "assets/premium-frost.svg",
+      "required": true
+    },
+    "snowball": {
+      "path": "assets/snowball-frames.png",
+      "required": true
+    },
+    "top-pine": {
+      "path": "assets/top-pine.png",
+      "required": true
+    }
+  },
+  "parameters": {
+    "frame_ms": 33,
+    "snowflakes": 48,
+    "skeleton_max_width": 340,
+    "support_read_seconds": 4
+  }
+}

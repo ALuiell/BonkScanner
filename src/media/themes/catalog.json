@@ -3,6 +3,7 @@
   "default_theme": "original",
   "themes": [
     {"id": "original", "name": "Default", "access": "public"},
-    {"id": "halloween", "name": "Halloween", "access": "public"}
+    {"id": "halloween", "name": "Halloween", "access": "public"},
+    {"id": "christmas", "name": "Christmas", "access": "public"}
   ]
 }

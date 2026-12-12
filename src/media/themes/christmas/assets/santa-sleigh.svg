@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="216" height="96" viewBox="0 0 108 48">
+  <defs>
+    <linearGradient id="red-cloth" x1="0%" y1="0%" x2="82%" y2="100%">
+      <stop stop-color="#cf7379"/>
+      <stop offset=".52" stop-color="#a44455"/>
+      <stop offset="1" stop-color="#662b44"/>
+    </linearGradient>
+    <linearGradient id="sleigh-side" x1="12%" y1="0%" x2="68%" y2="100%">
+      <stop stop-color="#a95a6c"/>
+      <stop offset=".5" stop-color="#76394e"/>
+      <stop offset="1" stop-color="#462a41"/>
+    </linearGradient>
+    <linearGradient id="fur" x1="0%" y1="0%" x2="80%" y2="100%">
+      <stop stop-color="#f2ede2"/>
+      <stop offset=".58" stop-color="#d8e3df"/>
+      <stop offset="1" stop-color="#9cadba"/>
+    </linearGradient>
+    <linearGradient id="hide" x1="15%" y1="0%" x2="72%" y2="100%">
+      <stop stop-color="#d7b397"/>
+      <stop offset=".58" stop-color="#a67c71"/>
+      <stop offset="1" stop-color="#725262"/>
+    </linearGradient>
+    <linearGradient id="brass" x1="0%" y1="0%" x2="55%" y2="100%">
+      <stop stop-color="#f3d4a6"/>
+      <stop offset="1" stop-color="#ac7b67"/>
+    </linearGradient>
+  </defs>
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <!-- Runner on the far side and the sleigh's interior -->
+    <path d="M10 35q3 4 9 4h33q7 0 11-6M22 32l-2 6m31-6 2 6"
+          fill="none" stroke="#845969" stroke-width="1.5"/>
+    <path d="M6 25q7 4 15 4l32-.9 10-4.9q2 2.1-1 4.9l-7 5H14Z"
+          fill="#553245" stroke="#b77f85" stroke-width=".8"/>
+    <!-- Sack, folded over the back of the seat -->
+    <path d="M10 28q-2-4.4.4-8.2 1.2-1.9 5-3.2l-.9-2.3 5.3.4-.9 2.7q5.3 1.8 7 7.2l1 5.5Z"
+          fill="url(#hide)" stroke="#bd9684" stroke-width=".7"/>
+    <path d="M16 18q-1 2.4-1.4 4.1m4.1-4.7q2.7 1 3.5 3.2" fill="none" stroke="#795b63" stroke-width=".7"/>
+    <path d="M15 17.1q2.4.8 4.4-.4m-.8.5 2.1 1.5" fill="none" stroke="#f0c99c" stroke-width=".85"/>
+    <!-- Santa leans into the pull, with the reins between his mittens and the harness -->
+    <path d="M29 28q-.4-4.9 3.6-8.2l5.3-1.5 7.1 3.3 3 8.2-12 2.1Z"
+          fill="url(#red-cloth)" stroke="#bb6977" stroke-width=".75"/>
+    <path d="M32.5 20.4q1.7 2.1 4.5 2.9l-.8 5.3-4.5-.3q-.5-4.5.8-7.9Z" fill="#74344b"/>
+    <path d="M38.5 22.2q1.8-.7 3.3.8l3.7 1.8 4.4-1.6 1.5 2.8-5.4 2.5q-1.5.7-3.1-.1l-4.4-2.1"
+          fill="url(#red-cloth)" stroke="#c37881" stroke-width=".75"/>
+    <path d="M50 24.2q13.8-4.7 26.5-.7 10.5 2.6 20.3-3.8"
+          fill="none" stroke="#c7a994" stroke-width=".8"/>
+    <path d="m48.5 23.6 1.9 3 1.4-.8-1.5-2.9Z" fill="url(#fur)"/>
+    <path d="M50.4 23.2q1.2-1.1 2.4-.8 1.8.8 1.3 2.2-.5.8-2.5 1Z" fill="#875467"/>
+    <path d="M36.1 10.7q4.2-3.6 8.1-.2l1.2 3.6 2.2 1.2q.8.8-.5 1.4l-1.4.5q-.4 3.6-4.8 3.7l-5-4Z"
+          fill="#e8b49e" stroke="#ba817c" stroke-width=".65"/>
+    <g transform="translate(.9 0)">
+      <path d="M36.6 13.6q-1.4.5-.8 2.2l1.4.5q1.1 1.1 2.3 1.1 1.9-.1 2.9-1.1 1.6-.7 3 .6-.4 2-2.2 3.2l-1.8 1.9q-4.3-.8-5.8-4.6-1.1-2.4 1-3.5Z"
+            fill="url(#fur)"/>
+      <path d="M39.5 18.5q1.7.7 3.2-.6m-5.4-.2q.5 1.7 2.4 2.8" fill="none" stroke="#9daeb6" stroke-width=".65"/>
+    </g>
+    <path d="m43.1 13.7 1 .2" stroke="#5b3b48" stroke-width=".85"/>
+    <g transform="translate(1.2 0)">
+      <path d="M34 11.8q-.9-5 3.5-8.3 3.7-2.5 7.4-1.1 3.2 1.5 6.5 1.7-1.8 3.1-6.5 3.8l.1 3.1Z"
+            fill="url(#red-cloth)" stroke="#c47982" stroke-width=".65"/>
+      <path d="M36.1 9.5q.5-4 5.2-5.2" fill="none" stroke="#e08d90" stroke-width=".7"/>
+      <path d="M34 11q5.4-2 10.9-.8l.6 2.2q-5.2-.9-10.8 1.2Z" fill="url(#fur)"/>
+      <circle cx="51.5" cy="4.3" r="1.9" fill="url(#fur)"/>
+    </g>
+    <!-- Near runner and the carved front of the sleigh -->
+    <path d="m18 34-3.6 6.2m34.8-5.8 3.4 5.3" fill="none" stroke="#c19579" stroke-width="1.65"/>
+    <path d="M6.1 36.3q2.9 6.1 8.1 6.1h35q8.4 0 12.5-4.6 1.8-2.1.5-3.3-1.3-1.1-3 .4"
+          fill="none" stroke="#704e56" stroke-width="2.9"/>
+    <path d="M6.1 36q2.9 6 8.1 6h35q8.4 0 12.5-4.6 1.8-2.1.5-3.3-1.3-1.1-3 .4"
+          fill="none" stroke="url(#brass)" stroke-width="1.8"/>
+    <path d="M5.4 25.2q12 6 31.7 5 15.7-.4 24.6-6.6-.8 7.4-6.5 11-7.5 3.3-39 2.4-7.3-2-10.8-11.8Z"
+          fill="url(#sleigh-side)" stroke="#d28b92" stroke-width=".85"/>
+    <path d="M10.6 29.7q7.9 4 27.1 3.2 13.9-.4 20.3-4" fill="none" stroke="#e2b594" stroke-width=".9"/>
+    <path d="M20 35.2q18.8.9 31.3-1.5" fill="none" stroke="#d0968f" stroke-opacity=".52" stroke-width=".7"/>
+    <!-- Far legs, antlers, then the near side of the reindeer -->
+    <path d="M78 27.5q-3.8 3.4-7.6 4.9l-2.4 3.2-2.6.7m20.4-7.3 3.4 4 4.6 1"
+          fill="none" stroke="#947481" stroke-width="1.8"/>
+    <path d="M93.9 15.9q-2.3-2.8-3.7-7.1l.4-4.2m-.4 5.7-4.5-2.8m7.2 5.5 4.7-4.4 1.3-4.2"
+          fill="none" stroke="#d9bbaa" stroke-width="1.15"/>
+    <path d="M92.7 16.2q-2.5-5.2-7.3-3.4 1.4 3.8 5.9 4.9Z" fill="#a37e74" stroke="#d0ab98" stroke-width=".65"/>
+    <path d="M68.3 24.2q3.2-4.1 9.5-4.3l6.5 1.1 4-4.4q2.2-3 5.8-3.3l4.3.6 1.4 2.3 2.2 1.5-1 2.4-5.2.2-3.5 5.9q-3.2 4-8.4 3.9l-5.4-.4q-6.4.1-9.2-2l-3.9.8Z"
+          fill="url(#hide)" stroke="#c6a193" stroke-width=".75"/>
+    <path d="M89.3 24.2q2.2-3.2 3.1-5.3 1.5 1.4 3.7 1.4l-3.4 6q-1.5 2.2-4.8 3.2Z" fill="#dcbcaa"/>
+    <path d="M70.8 24.3q3.6-3.3 8.3-2.3m13.7-6.7q2.4-1.1 4.6 0" fill="none" stroke="#e6c6ad" stroke-width=".7"/>
+    <path d="M76.6 27.9q-3 3.7-6.1 4.5l-2.7 4.7-2.2 1.3m16.2-9.8 2.3 4.5 5.4 3.7 6.4-.4m-6.3-8.3 4.1 3.9 6-1.1"
+          fill="none" stroke="#bd9587" stroke-width="1.65"/>
+    <path d="m67.8 37.1-2.2 1.3m24-1.6 6.6-.4m-.7-5 4.5-.7" stroke="#6f5365" stroke-width="1.25"/>
+    <path d="M88 18.7q1.4 3.1 5.6 4.4" fill="none" stroke="#984d5d" stroke-width="1.65"/>
+    <path d="M89 20.2q-4.1 6-9.6 8.8" fill="none" stroke="#a0545e" stroke-width="1.05"/>
+    <path d="M89.6 21.1q-7.7 4.2-16.1 3.3" fill="none" stroke="#c7a994" stroke-width=".7"/>
+    <circle cx="90.1" cy="21" r=".8" fill="#e9c89e"/>
+    <circle cx="96" cy="16.6" r=".6" fill="#523847"/>
+    <circle cx="101" cy="18.7" r="1.1" fill="#d77c86"/>
+  </g>
+</svg>
