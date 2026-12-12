@@ -63,7 +63,9 @@ class RecordingSelectionGeometryTests(unittest.TestCase):
             assert title.text() == long_name
             assert title.toolTip() == long_name
             assert title.fontMetrics().elidedText(title.text(), Qt.ElideRight, 90) != long_name
-            assert title.minimumSizeHint().width() == 0
+            # The previous 80 px minimum still protects long names, but a
+            # short name must not leave unused space before Rename.
+            assert title.minimumSizeHint().width() == 80
 
             # Both spinner transitions must leave the heading and buttons in
             # exactly the same position, including with the library pinned.
@@ -143,6 +145,34 @@ class RecordingSelectionGeometryTests(unittest.TestCase):
             # Loading occupies the existing toggle, leaving only the normal
             # six-pixel layout spacing between that button and the heading.
             assert title.x() == view._select_btn.geometry().right() + 1 + 6
+            view.set_recordings_chooser_expanded(False, guided=False, remember=False)
+            flush()
+            rename, delete = view._rename_btn, view._delete_btn
+            for name in ('950k', 'Dice 958K 2026-09-29 01:39:20', long_name):
+                title.setText(name)
+                flush()
+                assert title.width() <= title.sizeHint().width()
+                assert rename.x() == title.geometry().right() + 1 + 6
+                assert delete.x() == rename.geometry().right() + 1 + 6
+                assert delete.geometry().right() < plaque.width()
+                assert title.text() == title.toolTip() == name
+                if name != long_name:
+                    assert abs(title.width() - title.fontMetrics().horizontalAdvance(name)) <= 2
+                else:
+                    assert title.width() < title.sizeHint().width()
+
+            # The reserved A/B area stays put. Single A hugs the size toggle.
+            hint = view._compare_hint_label
+            toggle = view._timeline_size_toggle
+            assert hint.alignment() & Qt.AlignRight
+            assert hint.geometry().right() + 1 + 6 == toggle.x()
+            geometry = (hint.geometry(), toggle.geometry(), view._position_label.geometry())
+            for anchor in (0, None):
+                view._compare_start_index = anchor
+                view._refresh_compare_hint(index=0)
+                flush()
+                assert ('B</b>' in hint.text()) == (anchor is not None)
+                assert geometry == (hint.geometry(), toggle.geometry(), view._position_label.geometry())
             assert view._detail_loading_spinner.parentWidget() is view._select_btn
             spinner = view._detail_loading_spinner
             assert spinner._timer.interval() == 16

@@ -903,16 +903,24 @@ class MegabonkApp:
     def open_help_dialog(self) -> None:
         dialog = None
         try:
+            # Keep the manual available while the user follows it in the scanner.
+            for current in self.window.findChildren(HelpDialog, options=Qt.FindDirectChildrenOnly):
+                if current.isVisible():
+                    if current.isMinimized():
+                        current.showNormal()
+                    current.raise_()
+                    current.activateWindow()
+                    return
             dialog = HelpDialog(self.window)
-            dialog.exec()
+            dialog.setAttribute(Qt.WA_DeleteOnClose)
+            dialog.show()
         except Exception as exc:
-            self._log_dialog_failure("Help", exc)
-        finally:
             if dialog is not None:
                 try:
                     dialog.deleteLater()
                 except RuntimeError:
                     pass
+            self._log_dialog_failure("Help", exc)
 
     def open_quick_guide(self, topic: str = "welcome", *, owner=None):
         try:
@@ -1248,18 +1256,8 @@ class MegabonkApp:
             self._close_protocol_handler = callback
 
     def mainloop(self) -> int:
-        # A plain `show()`, and the opacity dance that stood here is deleted
-        # rather than kept. It was written against a wrong diagnosis: the two
-        # blank windows that flashed before this one were parentless stat grids
-        # made visible before a layout adopted them (see `live_stats.build`),
-        # not this window painting late. Measured on the real desktop, the
-        # dance changed nothing -- `show()` to first paint is ~80 ms with it and
-        # without it, and it was ~80 ms before the visual redesign too.
-        #
-        # That window is real and can be closed by doing the first polish and
-        # layout pass under `Qt.WA_DontShowOnScreen` before mapping anything.
-        # It is not worth a hack that only looks like it does that: kept, these
-        # lines would read as load-bearing to whoever finds them next.
+        # The shared Windows presentation filter handles native Show. Keep
+        # service startup tied to the actual first paint, including on restore.
         startup_error = None
 
         def start_services() -> None:

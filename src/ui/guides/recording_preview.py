@@ -20,7 +20,7 @@ from ui.timeline_visuals import RUN_A_COLOR, RUN_B_COLOR
 
 from .guide_locale import bind, localization, message, ui
 from .recording_guide_timeline import RecordingGuideTimeline
-from .run_sample import game_clock, load_run_example
+from .run_sample import game_clock
 
 
 _STYLE = """
@@ -241,13 +241,12 @@ class _DamageSources(QFrame):
 
 
 class RecordingsGuidePreview(QWidget):
-    def __init__(self):
-        super().__init__()
+    def __init__(self, example, parent=None):
+        super().__init__(parent)
         self.setObjectName("GuideRecordings")
         self.setAttribute(Qt.WA_StyledBackground)
         self.setStyleSheet(_STYLE)
         self._columns = 0
-        example = load_run_example()
         self._timeline = RecordingGuideTimeline(example)
         self._comparison = _SegmentComparison(example.snapshots)
         self._damage = _DamageSources(example)

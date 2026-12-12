@@ -55,6 +55,29 @@ def test_christmas_switches_restore_logo_and_release_timers(appearance):
         assert badge.iconSize() == original_icon_size
 
 
+def test_layout_refresh_preserves_snow_and_card_stacking(appearance):
+    appearance.choose("christmas")
+    scene = appearance.owner._theme_decorations
+    card = QWidget(appearance.window)
+    card.show()
+    card.raise_()
+    scene._refresh()
+    children = appearance.window.children()
+    assert children.index(scene.snow) < children.index(scene.garland) < children.index(card)
+
+
+def test_aurora_letter_spans_match_full_raster(appearance):
+    appearance.choose("christmas")
+    lights = appearance.owner._theme_decorations.snow.aurora
+    for progress, reveal, direction in ((1.23, .1, 1), (1.78, .8, -1), (2.38, 1., 1)):
+        cropped = lights._letter_image(progress, reveal, direction)
+        spans = lights._letter_spans
+        lights._letter_spans = [(y, 9, lights.LETTER_WIDTH - 9)
+                                for y in range(6, lights.LETTER_HEIGHT - 6)]
+        assert cropped == lights._letter_image(progress, reveal, direction)
+        lights._letter_spans = spans
+
+
 def test_christmas_garland_follows_divider_and_tree_starts_wave(appearance):
     from PySide6.QtCore import QPoint
     from PySide6.QtWidgets import QHBoxLayout, QPushButton
@@ -271,7 +294,9 @@ def test_snow_clears_in_the_sleighs_wake(appearance, width, monkeypatch):
             rear = rotated.left() if direction > 0 else rotated.right()
             assert (rear - (header_x + x)) * direction > 0
 
-            strip = QRect(x - 1, 0, 3, header.height())
+            # QPixmap.copy takes physical pixels. The wind uses widget coordinates.
+            dpr = full.devicePixelRatio()
+            strip = QRect(round((x - 1) * dpr), 0, round(3 * dpr), full.height())
             peak = full.copy(strip).toImage()
             bare = fresh.copy(strip).toImage()
             assert peak != bare

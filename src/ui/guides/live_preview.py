@@ -16,7 +16,6 @@ from ui.tabs.player_stats.stat_cards import (
 )
 
 from .guide_locale import bind, message, ui
-from .run_sample import load_run_example
 
 
 _STYLE = """
@@ -51,8 +50,7 @@ def _roll_metric(stat, count, *, color=None):
     )
 
 
-def _run_metrics():
-    example = load_run_example()
+def _run_metrics(example):
     loot = example.live_snapshot
     legendary = "LEGENDARY"
     expected = format_expected_count(loot.loot_expected.get(legendary))
@@ -116,8 +114,8 @@ def _metric_strip(metrics) -> QFrame:
 
 
 class LiveStatsGuidePreview(QWidget):
-    def __init__(self):
-        super().__init__()
+    def __init__(self, example, parent=None):
+        super().__init__(parent)
         self.setObjectName("GuideLivePreview")
         self.setAttribute(Qt.WA_StyledBackground)
         self.setStyleSheet(_STYLE)
@@ -130,7 +128,7 @@ class LiveStatsGuidePreview(QWidget):
         layout.addLayout(self._grid)
         layout.addStretch(1)
 
-        examples = _run_metrics()
+        examples = _run_metrics(example)
         for key, caption in _LIVE_TABS:
             card = QFrame()
             card.setObjectName("GuideLiveCard")

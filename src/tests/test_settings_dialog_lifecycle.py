@@ -207,13 +207,40 @@ class SettingsDialogLifecycleTests(unittest.TestCase):
         self.assertEqual(dialog.theme_selector.currentData(), "original")
         self.owner.apply_visual_theme.assert_not_called()
 
-    def test_help_dialog_is_deleted_after_its_modal_session(self) -> None:
-        dialog = MagicMock()
-        with patch.object(gui_app, "HelpDialog", return_value=dialog):
+    def test_help_is_modeless_and_reuses_the_open_language_tab(self) -> None:
+        window = self.owner.window
+        with patch.object(gui_app.HelpDialog, "exec") as nested_loop:
             self.owner.open_help_dialog()
+            nested_loop.assert_not_called()
+        dialog, = window.findChildren(gui_app.HelpDialog)
+        self.assertTrue(dialog.isVisible())
+        self.assertEqual(dialog.windowModality(), Qt.NonModal)
+        self.assertIsNot(QApplication.activeModalWidget(), dialog)
+        tabs = dialog._help_tabs
+        language = (tabs.currentIndex() + 1) % tabs.count()
+        tabs.setCurrentIndex(language)
+        self.owner.open_help_dialog()
+        self.assertEqual(window.findChildren(gui_app.HelpDialog), [dialog])
+        self.assertEqual(tabs.currentIndex(), language)
+        self.assertEqual(self.owner.logs, [])
+        dialog.close()
+        QApplication.sendPostedEvents(dialog, QEvent.DeferredDelete)
+        self.assertEqual(window.findChildren(gui_app.HelpDialog), [])
 
-        dialog.exec.assert_called_once_with()
-        dialog.deleteLater.assert_called_once_with()
+    def test_help_can_reopen_before_previous_delete_is_delivered(self) -> None:
+        window = self.owner.window
+        with patch.object(gui_app.HelpDialog, "exec") as nested_loop:
+            self.owner.open_help_dialog()
+            first, = window.findChildren(gui_app.HelpDialog)
+            first.accept()
+            self.owner.open_help_dialog()
+            nested_loop.assert_not_called()
+        QApplication.sendPostedEvents(first, QEvent.DeferredDelete)
+        current, = window.findChildren(gui_app.HelpDialog)
+        self.assertTrue(current.isVisible())
+        current.reject()
+        QApplication.sendPostedEvents(current, QEvent.DeferredDelete)
+        self.assertEqual(window.findChildren(gui_app.HelpDialog), [])
 
     def test_real_widgets_survive_repeated_save_and_cancel_cycles(self) -> None:
         game_value = config.reset_hold_duration_to_game_value(

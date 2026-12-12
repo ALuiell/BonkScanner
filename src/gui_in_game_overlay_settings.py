@@ -491,9 +491,6 @@ def _build_igo_widgets_card(parent_mixin: Any, column) -> None:
     )
     parent_mixin.igo_map_markers_settings_btn = marker_settings_btn
     marker_options_row.addWidget(marker_settings_btn)
-    from ui.guides.shortcuts import guide_button
-    marker_guide = guide_button("minimap")
-    marker_guide.clicked.connect(lambda: parent_mixin._open_quick_guide("minimap"))
     parent_mixin.igo_map_markers_premium_icon = QLabel(marker_options)
     parent_mixin.igo_map_markers_premium_icon.setPixmap(
         QIcon(resource_path("media/premium_access_icon.svg")).pixmap(16, 16)
@@ -505,7 +502,6 @@ def _build_igo_widgets_card(parent_mixin: Any, column) -> None:
     parent_mixin.igo_map_markers_summary.setObjectName("tableRowEmpty")
     marker_options_row.addWidget(parent_mixin.igo_map_markers_summary)
     marker_options_row.addStretch(1)
-    marker_options_row.addWidget(marker_guide)
     table.addWidget(marker_options, marker_row, 3)
     refresh_map_marker_settings_summary(parent_mixin)
 

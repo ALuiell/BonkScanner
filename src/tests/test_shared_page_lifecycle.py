@@ -150,6 +150,65 @@ class SharedPageLifecycleTests(unittest.TestCase):
             """
         )
 
+    def test_staged_batches_pause_when_hidden_and_resume(self) -> None:
+        self._run(
+            """
+            calls = []
+            def populate(workspace):
+                calls.append("first")
+                yield
+                page.hide()
+                calls.append("second")
+                yield
+                calls.append("third")
+                yield
+
+            page = StagedLoadingPage(populate, object_prefix="UpdatesProbe")
+            page.STAGE_BUDGET_SECONDS = 1
+            page.resize(500, 300)
+            page.show()
+            app.processEvents()
+            page._timer.stop()
+            page._advance()
+            page._timer.stop()
+            assert calls == ["first", "second"]
+            assert not page._timer.isActive()
+            page._advance()
+            assert calls == ["first", "second"]
+            page.show()
+            page._timer.stop()
+            page._advance()
+            assert calls == ["first", "second", "third"]
+            assert page.is_built
+            assert not page._loading_page.isVisible()
+            """
+        )
+
+    def test_staged_batch_limits_work_per_event_loop_turn(self) -> None:
+        self._run(
+            """
+            from unittest.mock import patch
+            calls = []
+            def populate(_workspace):
+                for index in range(10):
+                    calls.append(index)
+                    yield
+
+            page = StagedLoadingPage(populate, object_prefix="BudgetProbe")
+            page.show()
+            app.processEvents()
+            page._timer.stop()
+            with patch("ui.shared.time.perf_counter", return_value=0):
+                page._advance()
+            page._timer.stop()
+            assert len(calls) == page.MAX_STAGES_PER_TURN
+            with patch("ui.shared.time.perf_counter", side_effect=[0, 1]):
+                page._advance()
+            page._timer.stop()
+            assert len(calls) == page.MAX_STAGES_PER_TURN + 1
+            """
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

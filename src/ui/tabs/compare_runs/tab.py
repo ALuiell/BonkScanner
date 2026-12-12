@@ -407,6 +407,7 @@ class CompareRunsTab:
         self._index_a = None
         self._index_b = None
         self._list_signature = None
+        self._painted_index = None
         self._list_refresh_pending = False
         self._list_rows_job = None
         self._list_refresh_needs_index = False
@@ -582,6 +583,10 @@ class CompareRunsTab:
         active_state = getattr(self._library, "active_state", None)
         sort_mode = self._compare_runs_sort_mode()
         live_recording = active_state is not None and active_state.status == RECORDING
+        # Live rows can change status without changing their metadata. A
+        # partial live update must also invalidate the last settled index.
+        if live_recording:
+            self._painted_index = None
         # Only live metadata ticks may bypass reconciliation; a new sort
         # mode or terminal recording state must apply the requested order.
         if (
@@ -616,21 +621,35 @@ class CompareRunsTab:
                 self._filter_compare_run_list("b")
                 return
 
-        vods = sort_recordings(self._library.index, sort_mode)
-        # The dictionary retains insertion order, not the sorted Qt order.
-        existing_paths = tuple(
-            str(list_a.item(row).data(Qt.UserRole))
-            for row in range(list_a.count())
-            if list_a.item(row).data(Qt.UserRole)
-        )
-        by_path = {str(vod.path): vod for vod in vods}
+        index = self._library.index
+        if (
+            self._list_signature is not None
+            and self._list_signature[0] == sort_mode
+            and self._painted_index == index
+        ):
+            # Reopening the chooser still checks for new files. The library
+            # invalidates us if that asynchronous scan finds a change.
+            if refresh_index:
+                self._library.ensure_refresh()
+            for side in ("a", "b"):
+                self._sync_chooser_selection(side)
+            return
+
+        vods = sort_recordings(index, sort_mode)
         if (
             live_recording
-            and set(existing_paths) == set(by_path)
             and self._list_signature is not None
             and self._list_signature[0] == sort_mode
         ):
-            vods = [by_path[path] for path in existing_paths]
+            # The dictionary retains insertion order, not the sorted Qt order.
+            existing_paths = tuple(
+                str(list_a.item(row).data(Qt.UserRole))
+                for row in range(list_a.count())
+                if list_a.item(row).data(Qt.UserRole)
+            )
+            by_path = {str(vod.path): vod for vod in vods}
+            if set(existing_paths) == set(by_path):
+                vods = [by_path[path] for path in existing_paths]
         selected_a = self._vod_a.metadata.path if self._vod_a is not None else None
         selected_b = self._vod_b.metadata.path if self._vod_b is not None else None
         available_paths = {vod.path for vod in vods}
@@ -655,7 +674,7 @@ class CompareRunsTab:
                 default=0,
             )
             self._list_longest_seconds = longest_seconds
-            for side, selected in (("a", selected_a), ("b", selected_b)):
+            for side in ("a", "b"):
                 for row_index, vod in enumerate(vods):
                     key = str(vod.path)
                     row = self._list_rows[side].get(key)
@@ -670,16 +689,10 @@ class CompareRunsTab:
                         item.setData(_RECORDING_SEARCH_ROLE, recording_search_text(vod))
                     if batch_size and (row_index + 1) % batch_size == 0:
                         yield None
-                selected_vod = self._compare_run_vod(side)
-                selected = selected_vod.metadata.path if selected_vod is not None else None
-                selected_item = self._list_items[side].get(str(selected))
-                frame = self._compare_run_widget(side, "list_frame")
-                if selected_item is not None and frame.currentItem() is not selected_item:
-                    frame.blockSignals(True)
-                    frame.setCurrentItem(selected_item)
-                    frame.blockSignals(False)
+                self._sync_chooser_selection(side)
             self._filter_compare_run_list("a")
             self._filter_compare_run_list("b")
+            self._painted_index = None if live_recording else index
             return
 
         yield from self._populate_compare_run_list_steps(
@@ -701,6 +714,7 @@ class CompareRunsTab:
         self._filter_compare_run_list("a")
         self._filter_compare_run_list("b")
         self._list_signature = signature
+        self._painted_index = None if live_recording else index
         self._refresh_compare_runs_selected_labels()
 
     def _compare_runs_sort_mode(self) -> str:
@@ -790,13 +804,22 @@ class CompareRunsTab:
                 and query not in recording_search_text(vod)
             )),
         )
-        selected_vod = self._compare_run_vod(side)
-        selected_path = selected_vod.metadata.path if selected_vod is not None else None
-        selected = self._list_items[side].get(str(selected_path))
-        if selected is not None:
-            blocked = list_frame.blockSignals(True)
-            list_frame.setCurrentItem(selected)
-            list_frame.blockSignals(blocked)
+        self._sync_chooser_selection(side)
+
+    def _sync_chooser_selection(self, side: str) -> None:
+        """Follow a loaded run without starting another load or rebuilding rows."""
+        vod = self._compare_run_vod(side)
+        frame = self._compare_run_widget(side, "list_frame")
+        if vod is None or frame is None:
+            return
+        item = self._list_items[side].get(str(vod.metadata.path))
+        if item is None or frame.currentItem() is item:
+            return
+        blocked = frame.blockSignals(True)
+        try:
+            frame.setCurrentItem(item)
+        finally:
+            frame.blockSignals(blocked)
 
     def _filter_compare_run_list(self, side: str) -> None:
         list_frame = self._compare_run_widget(side, "list_frame")
@@ -824,13 +847,18 @@ class CompareRunsTab:
             return
         path = Path(path)
         resolved = path.resolve()
+        from_chooser = str(path) in self._list_items[side]
+        chooser_index = self._painted_index
         self._loading_paths[side] = resolved
         state = self._library.state_for(resolved)
         live = bool(state is not None and state.status == RECORDING)
         self._live_auto_sync[side] = live
         self._live_pending[side] = None
-        self._set_compare_run_vod(side, None)
+        # clear_lane already preserves and reprojects the opposite run.
+        self._set_compare_run_vod(side, None, refresh_timeline=False)
         self._set_compare_run_index(side, None)
+        if self._timeline is not None:
+            self._refresh_compare_timeline_readout()
         _set_text(self._compare_run_widget(side, 'status_label'), l10n.tr('Reading recording…'))
         if self._loading_spinners.get(side) is not None:
             self._loading_spinners[side].setVisible(True)
@@ -857,6 +885,12 @@ class CompareRunsTab:
             try:
                 if self._loading_spinners.get(side) is not None:
                     self._loading_spinners[side].setVisible(False)
+                # A scan can remove the selected file while its worker reads it.
+                if from_chooser:
+                    current = self._library.index
+                    if chooser_index is not current and not any(entry.path == path for entry in current):
+                        self._set_compare_run_error(side, "Selected recording is no longer available")
+                        return
                 self._prepared_sides[side] = prepared
                 self._set_compare_run_vod(side, prepared.vod, refresh_timeline=False)
                 self._time_indexes[side] = (prepared.vod, prepared.time_index)
@@ -868,9 +902,9 @@ class CompareRunsTab:
                 )
                 self._set_compare_run_index(side, index)
                 self._install_prepared_compare_lane(side, prepared)
-                if live and index is not None:
-                    self._sync_compare_run_to_side("b" if side == "a" else "a", side)
-                self.refresh_compare_runs_list(refresh_index=False)
+                # A selection changes no metadata. In particular, don't
+                # restart a sort or index refresh already filling the lists.
+                self._sync_chooser_selection(side)
                 self.refresh_compare_runs_ui(changed_side=side)
                 self._refresh_compare_live_controls(side)
                 self._auto_close_compare_runs_chooser_if_ready()
@@ -979,8 +1013,6 @@ class CompareRunsTab:
             self._timeline.set_position(
                 self._compare_time_seconds / max(self._timeline.common_duration, 1.0)
             )
-        self._refresh_series_slot_buttons()
-        self._refresh_compare_timeline_readout()
 
     def _marshal(self, callback) -> bool:
         schedule = self._schedule
@@ -1311,7 +1343,11 @@ class CompareRunsTab:
         # A/B is part of every cached diff -- the overview literally reads
         # "Run B compared to Run A" -- so a swap invalidates all of them.
         self._invalidate_compare_runs_diff_cache()
-        self._list_signature = None
+        for side in ("a", "b"):
+            if self._compare_run_vod(side) is None and not self._loading_paths.get(side):
+                frame = self._compare_run_widget(side, "list_frame")
+                if frame is not None:
+                    frame.setCurrentRow(-1)
         self.refresh_compare_runs_list()
         self._refresh_compare_runs_timeline_model()
         self.refresh_compare_runs_ui(changed_side="a")
@@ -1519,6 +1555,7 @@ class CompareRunsTab:
             self._prepared_sides[side] = prepared
             self._time_indexes[side] = (vod, prepared.time_index)
             self._install_prepared_compare_lane(side, prepared)
+            self._refresh_compare_timeline_readout()
 
         if callable(self._schedule):
             self._load_lanes[side].submit(
@@ -1588,6 +1625,7 @@ class CompareRunsTab:
         with batched_updates(self._tab):
             self._refresh_compare_run_side("a")
             self._refresh_compare_run_side("b")
+            self._refresh_overview_snapshot_table()
             self._refresh_compare_runs_diff()
             self._refresh_compare_runs_selected_labels()
             self._refresh_compare_runs_chooser()
@@ -1624,6 +1662,9 @@ class CompareRunsTab:
         cached = self._time_indexes.get(side)
         if cached is not None and cached[0] is vod:
             return cached[1]
+        prepared = self._prepared_sides.get(side)
+        if prepared is not None and prepared.vod is vod:
+            return prepared.time_index
         index = SnapshotTimeIndex.build(() if vod is None else vod.snapshots)
         self._time_indexes[side] = (vod, index)
         return index
@@ -1662,7 +1703,6 @@ class CompareRunsTab:
             _set_text(status_label, l10n.tr('Select a recording'))
             _set_text(timeline_label, l10n.tr('Timeline: --'))
             _set_text(summary_label, "--")
-            self._refresh_overview_snapshot_table()
             if self._timeline is None:
                 view = self._compare_run_items_view(side)
                 if view is not None:
@@ -1678,7 +1718,6 @@ class CompareRunsTab:
             _set_text(status_label, l10n.tr('{p0} | no snapshots', p0=vod.metadata.name))
             _set_text(timeline_label, l10n.tr('Timeline: --'))
             _set_text(summary_label, l10n.tr('No snapshots'))
-            self._refresh_overview_snapshot_table()
             if slider is not None:
                 slider.setEnabled(False)
                 slider.setMaximum(1)
@@ -1722,7 +1761,6 @@ class CompareRunsTab:
             summary_label,
             formatting.format_compare_run_snapshot_summary(vod, snapshot, index),
         )
-        self._refresh_overview_snapshot_table()
         if self._detail_tabs is not None and self._detail_tabs.currentIndex() == 3:
             view = self._compare_run_items_view(side)
             if view is not None:
@@ -1962,6 +2000,7 @@ class CompareRunsTab:
         self._set_compare_run_vod(side, None)
         self._set_compare_run_index(side, None)
         self._refresh_compare_run_side(side)
+        self._refresh_overview_snapshot_table()
         error_html = f'<span style="color:#f08b72;">{text}</span>'
         _set_text(self._compare_run_widget(side, "status_label"), error_html)
         self._refresh_compare_runs_diff()

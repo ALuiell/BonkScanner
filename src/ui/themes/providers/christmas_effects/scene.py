@@ -1373,9 +1373,14 @@ class ChristmasDecorations(QObject):
                 if widget is not None:
                     widget.hide()
             return
+        # These two layers are siblings. Raising the full-window snow and
+        # then the garland on every LayoutRequest dirties the whole window
+        # and moves both above an already visible Support card.
+        first_show = self.snow.isHidden()
         self.snow.setGeometry(self.host.window.rect())
         self.snow.show()
-        self.snow.raise_()
+        if first_show:
+            self.snow.raise_()
         header = self.host.header.widget
         self.header_snow.setGeometry(0, max(0, header.height() - 24), header.width(), 24)
         self.header_snow.show()
@@ -1385,7 +1390,8 @@ class ChristmasDecorations(QObject):
         self.snow.header_top = self.snow.header_bottom - header.height() + 1
         self.garland.setGeometry(origin.x(), origin.y(), header.width(), GARLAND_HEIGHT)
         self.garland.show()
-        self.garland.raise_()
+        if first_show:
+            self.garland.raise_()
         self.globe.setGeometry(self.logo.rect())
         self.globe.show()
         self.globe.raise_()

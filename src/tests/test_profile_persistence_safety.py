@@ -197,7 +197,7 @@ storage.release_storage_lock()
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(self.path.read_bytes(), raw)
 
-    def test_post_halloween_reset_is_persisted_once_and_later_choices_survive(self):
+    def test_christmas_is_applied_once_on_install_or_upgrade_and_later_choices_survive(self):
         self.lock.release()
         script = r'''
 import json
@@ -220,25 +220,32 @@ target = root/'config.json'
 result = config.initialize_config()
 assert not result.error
 saved = json.loads(target.read_text(encoding='utf-8'))
-assert saved['DESKTOP_THEME_ID'] == 'original'
-assert saved['USE_ORIGINAL_THEME'] is True
+assert saved['DESKTOP_THEME_ID'] == 'christmas'
+assert saved['USE_ORIGINAL_THEME'] is False
 assert saved['HALLOWEEN_2026_THEME_RESET_DONE'] is True
-assert saved['HOTKEY'] == 'f10'
-assert config.update_config(lambda cfg: cfg.update(
-    DESKTOP_THEME_ID='halloween', USE_ORIGINAL_THEME=False)).success
-result = config.initialize_config(ConfigRepository(target))
-assert not result.error
-assert config.user_config['DESKTOP_THEME_ID'] == 'halloween'
-assert config.user_config['USE_ORIGINAL_THEME'] is False
-assert json.loads(target.read_text(encoding='utf-8'))['DESKTOP_THEME_ID'] == 'halloween'
+assert saved['CHRISTMAS_2026_THEME_DEFAULT_APPLIED'] is True
+if result.existed:
+    assert saved['HOTKEY'] == 'f10'
+for choice in ('original', 'halloween'):
+    assert config.update_config(lambda cfg: cfg.update(
+        DESKTOP_THEME_ID=choice, USE_ORIGINAL_THEME=(choice == 'original'))).success
+    result = config.initialize_config(ConfigRepository(target))
+    assert not result.error
+    assert config.user_config['DESKTOP_THEME_ID'] == choice
+    assert config.user_config['USE_ORIGINAL_THEME'] is (choice == 'original')
+    assert json.loads(target.read_text(encoding='utf-8'))['DESKTOP_THEME_ID'] == choice
 storage.release_storage_lock()
 '''
-        for theme in (
-            {}, {"DESKTOP_THEME_ID": "halloween"}, {"DESKTOP_THEME_ID": "original"},
-            {"USE_ORIGINAL_THEME": False},
+        for profile in (
+            None,
+            {"HOTKEY": "f10"},
+            {"HOTKEY": "f10", "DESKTOP_THEME_ID": "halloween"},
+            {"HOTKEY": "f10", "DESKTOP_THEME_ID": "original", "HALLOWEEN_2026_THEME_RESET_DONE": True},
+            {"HOTKEY": "f10", "USE_ORIGINAL_THEME": False},
         ):
-            with self.subTest(theme=theme):
-                self.path.write_text(json.dumps({"HOTKEY": "f10", **theme}), encoding="utf-8")
+            with self.subTest(profile=profile):
+                if profile is not None:
+                    self.path.write_text(json.dumps(profile), encoding="utf-8")
                 result = subprocess.run(
                     [sys.executable, "-c", script, str(self.root)],
                     capture_output=True, text=True, timeout=25,

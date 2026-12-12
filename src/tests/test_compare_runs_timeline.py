@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import gc
 import time
+from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import src  # noqa: F401
 
@@ -18,8 +20,9 @@ from PySide6.QtWidgets import (
 )
 
 from app import config
-from app.vod_library import TIMELINE_COMPACT, TIMELINE_EXPANDED, TIMELINE_STANDARD
+from app.vod_library import TIMELINE_COMPACT, TIMELINE_EXPANDED, TIMELINE_STANDARD, VodLibrary
 from core.item_metadata import ITEM_RARITY_COLOR_MAP
+from infra.vod_storage import LoadedVod, VodMetadata, VodSnapshot
 from projections import scrubber
 from projections.compare_overview import LootRung, LuckLoot
 from projections.recording_sort import RECORDING_SORT_NEWEST, RECORDING_SORT_SNAPSHOTS
@@ -28,6 +31,7 @@ from projections.metric_table import MetricRow, MetricSection, MetricTable
 from projections.timeline_axis import build_axis_projection
 from ui.compare_overview import CompareRunsAxisView, CompareRunsLuckLootView
 from ui.metric_table import CompactMetricCardGridView, MetricTableView
+from ui.recording_library import RecordingLibraryRow
 from ui.shared import StagedLoadingSpinner
 from ui.tabs.compare_runs.tab import (
     COMPARE_RUN_COMPACT_TIMELINE_CONFIG_KEY,
@@ -768,6 +772,84 @@ def test_the_cap_checkboxes_drive_the_timeline() -> None:
     compare._cap_checkboxes["XP Gain"].setChecked(False)
     app.processEvents()
     tabs.close()
+
+
+def test_chooser_reuses_rows_on_selection_and_swap_but_tracks_library_changes() -> None:
+    app = QApplication.instance() or QApplication([])
+    runs = tuple(
+        VodMetadata(Path(f"run-{i}.jsonl").resolve(), f"Run {i}", f"2026-10-0{i}T12:00:00", 10, 10, 2)
+        for i in (1, 2, 3)
+    )
+    library = VodLibrary(load_cached=lambda: runs, refresh_index=lambda: runs)
+    library.ensure_refresh = MagicMock()
+    tabs = QTabWidget()
+    view = CompareRunsTab(tabview=tabs, vod_library=library, is_active=lambda: True)
+    view.build()
+    view.build_now()
+    tabs.show()
+
+    def settle():
+        for _ in range(100):
+            app.processEvents()
+            if view._list_rows_job is None or view._list_rows_job._steps is None:
+                return
+        raise AssertionError("chooser did not settle")
+
+    def read(path):
+        meta = next(run for run in runs if run.path == path)
+        return LoadedVod(meta, (VodSnapshot(0, 0, {}), VodSnapshot(10, 10, {})))
+
+    a, b = view._run_a_list_frame, view._run_b_list_frame
+    try:
+        view.set_compare_runs_chooser_expanded(True, guided=True)
+        settle()
+        with (
+            patch("ui.tabs.compare_runs.tab.load_vod", side_effect=read) as loads,
+            patch.object(RecordingLibraryRow, "set_metadata") as writes,
+        ):
+            a.setCurrentItem(a.item(1))
+            settle()
+            first = view._vod_a
+            assert first is not None
+            view.swap_compare_runs()
+            settle()
+            assert a.currentItem() is None
+            assert b.currentItem() is view._list_items["b"][str(first.metadata.path)]
+            a.setCurrentItem(a.item(2))
+            settle()
+            second = view._vod_a
+            assert second is not None and not view._chooser_expanded
+            view.set_compare_runs_chooser_expanded(True, guided=False)
+            view.swap_compare_runs()
+            settle()
+            assert a.currentItem() is view._list_items["a"][str(first.metadata.path)]
+            assert b.currentItem() is view._list_items["b"][str(second.metadata.path)]
+            assert loads.call_count == 2
+            writes.assert_not_called()
+            library.ensure_refresh.assert_called()
+
+        changed = replace(runs[0], name="Renamed")
+        library._index = (changed, *runs[1:])
+        view.refresh_compare_runs_list(refresh_index=False)
+        pending = view._list_rows_job._steps
+        with patch("ui.tabs.compare_runs.tab.load_vod", side_effect=read):
+            view.load_compare_run("a", runs[1].path)
+        assert pending is not None and view._list_rows_job._steps is pending
+        settle()
+        for side in ("a", "b"):
+            row = view._list_rows[side][str(changed.path)]
+            assert row.findChild(QLabel, "RecordingRowName").text() == "Renamed"
+
+        def deleted_while_reading(path):
+            library._index = tuple(run for run in runs if run.path != path)
+            return read(path)
+
+        with patch("ui.tabs.compare_runs.tab.load_vod", side_effect=deleted_while_reading):
+            view.load_compare_run("a", changed.path)
+            assert view._vod_a is None
+            assert view._vod_b is second
+    finally:
+        tabs.close()
 
 
 def test_recording_chooser_replaces_workspace_and_uses_available_height() -> None:

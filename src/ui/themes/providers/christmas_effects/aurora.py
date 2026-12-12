@@ -79,9 +79,22 @@ class DiffuseNorthernLights:
             self._mask = self._glyph_mask()
             self._halo_mask = self._soft_mask(self._mask)
             self._active_mask = []
-            for upper, lower in zip(self._halo_mask, self._halo_mask[1:]):
+            # An interpolated pixel can draw from four neighbours of either
+            # mask. Cache their union so the hot loop needs just one lookup.
+            rows = [bytes(a | b for a, b in zip(ink, halo))
+                    for ink, halo in zip(self._mask, self._halo_mask)]
+            for upper, lower in zip(rows, rows[1:]):
                 self._active_mask.append(bytes(a | b | c | d for a, b, c, d in
                                                zip(upper, upper[1:], lower, lower[1:])))
+            # Waves move a sample by at most 3.3 px horizontally and 2.4
+            # vertically. Skip the empty margins outside that envelope.
+            self._letter_spans = []
+            for y in range(6, self.LETTER_HEIGHT - 6):
+                columns = [x for x, values in enumerate(zip(*self._active_mask[y-3:y+3]))
+                           if any(values)]
+                if columns:
+                    self._letter_spans.append((y, max(9, columns[0] - 3),
+                                               min(self.LETTER_WIDTH - 9, columns[-1] + 5)))
         mask = self._mask
         width, height = self.LETTER_WIDTH, self.LETTER_HEIGHT
         rgba = bytearray(width * height * 4)
@@ -97,15 +110,14 @@ class DiffuseNorthernLights:
         halo_mask = self._halo_mask
         active_mask = self._active_mask
         center_weight = reveal * .54
-        for y in range(6, height - 6):
-            for x, red, green, blue, visible in colors:
+        for y, start, end in self._letter_spans:
+            for x, red, green, blue, visible in colors[start - 9:end - 9]:
                 # Sample a smooth displacement field in both axes. Averaging
                 # neighboring pixels softens the irregular strokes and edges.
                 source_x = x + 2.25 * math.sin(y / 7.5 + x / 17.25 - phase * .62) + 1.05 * math.sin(y / 4.5 - x / 7.5 + phase * .34)
                 source_y = y + 1.725 * math.sin(x / 12.75 + y / 9.75 + phase * .57) + .675 * math.sin(x / 5.25 - y / 6 + phase * .48)
                 sx, sy = int(source_x), int(source_y)
-                if not (active_mask[sy][sx] or mask[sy][sx] or mask[sy][sx + 1]
-                        or mask[sy + 1][sx] or mask[sy + 1][sx + 1]):
+                if not active_mask[sy][sx]:
                     continue
                 fx, fy = source_x - sx, source_y - sy
                 center = sample_alpha(mask, sx, sy, fx, fy)
@@ -219,15 +231,19 @@ class DiffuseNorthernLights:
             for stop, color in self.CURTAIN_COLORS:
                 gradient.setColorAt(stop, QColor(color))
             strength = .082 if self.angled else .06
+            # Extract coordinates once instead of allocating a pair of
+            # QPointFs for each path vertex in each translucent band.
+            vertices = [(p.x(), p.y(), depth) for p, depth in self.points]
             for band in range(self.CURTAIN_LAYERS, 0, -1):
                 extent = .15 + 1.6 * band / self.CURTAIN_LAYERS
                 curtain = QPainterPath()
-                point, depth = self.points[0]
-                curtain.moveTo(point - QPointF(0, depth * extent * 1.45))
-                for point, depth in self.points[1:]:
-                    curtain.lineTo(point - QPointF(0, depth * extent * 1.45))
-                for point, depth in reversed(self.points):
-                    curtain.lineTo(point + QPointF(0, depth * extent))
+                curtain.reserve(2 * len(vertices) + 1)
+                x, y, depth = vertices[0]
+                curtain.moveTo(x, y - depth * extent * 1.45)
+                for x, y, depth in vertices[1:]:
+                    curtain.lineTo(x, y - depth * extent * 1.45)
+                for x, y, depth in reversed(vertices):
+                    curtain.lineTo(x, y + depth * extent)
                 curtain.closeSubpath()
                 layer.setOpacity(self.curtain_opacity * strength * math.exp(-.72 * extent * extent))
                 layer.fillPath(curtain, gradient)
