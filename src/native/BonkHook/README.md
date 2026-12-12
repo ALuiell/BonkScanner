@@ -30,8 +30,9 @@ packaging calls `build_native_hook.bat --if-needed`; it fingerprints the C#,
 project, and MinHook inputs and skips the native toolchain when the existing DLL
 already matches them.
 
-Source runs use a runtime copy in `.bonkscanner-native-hook` at the repository
-root; packaged builds use that directory next to the executable. The publish
+Game Integration uses a runtime copy in `game_integration/` under the selected
+data directory. Unmigrated legacy installations use the recommended data
+directory for the component and keep their existing profile. The publish
 output is not loaded directly, so a running game does not lock the build output.
 On shutdown, `Uninitialize` removes the detour while the NativeAOT module stays
 mapped until the game exits. [Microsoft does not support unloading NativeAOT
@@ -41,7 +42,7 @@ is already loaded.
 
 The publish output must contain:
 
-- `BonkHook.dll`
+- `BonkScanner.GameIntegration.dll`
 
 The build script bootstraps a local .NET SDK into `.tools\dotnet` and a
 portable MSVC/Windows SDK toolchain into `.tools\msvc` when they are missing.

@@ -31,7 +31,8 @@ from app import config
 from core.run_control import RunControlError
 from infra import paths
 from infra.hook_loader import (
-    HookDllAccessError, HookLoadError, HookProcessNotFoundError, HookStaleDllError, NativeHookLoader,
+    HookDllAccessError, HookLoadError, HookProcessNotFoundError, HookProcessNotReadyError,
+    HookStaleDllError, NativeHookLoader,
 )
 from infra.hook_run_control import HookRunControlProvider
 from infra.hotkeys import HotkeyBinding, ModifierAwareHotkeyManager
@@ -112,6 +113,9 @@ class RunControl:
         self._native_hook_error: str | None = None
         self._show_integration_error = show_integration_error
         self._connected_game_pid: int | None = None
+        self._connection_worker: threading.Thread | None = None
+        self._connection_attempts = 0
+        self._connection_target: int | None = None
         self._native_hook_stopped = False
         self._native_hook_disconnect_pending = False
         self._toggle_lock = threading.Lock()
@@ -174,6 +178,56 @@ class RunControl:
                 self._log("[*] Background restart disabled. Keyboard restart selected.")
             self.enable_keyboard_run_control()
 
+    def check_game_integration(self) -> None:
+        """Called by the existing one-second timer, including before Start."""
+        loader = self._native_hook_loader
+        if loader is None or self._native_hook_stopped or self._native_hook_error is not None:
+            return
+        if self._connection_worker is not None and self._connection_worker.is_alive():
+            return
+        if self._connected_game_pid and self._process_id_matches_name(self._connected_game_pid, "Megabonk.exe"):
+            return
+        self._connection_worker = threading.Thread(
+            target=self._connect_game_integration, args=(loader,), name="GameIntegration-connect", daemon=True,
+        )
+        self._connection_worker.start()
+
+    def _connect_game_integration(self, loader: NativeHookLoader) -> None:
+        pid = self.find_game_process_id("Megabonk.exe")
+        with self._provider_lock:
+            if (self._native_hook_loader is not loader or self._native_hook_disconnect_pending
+                    or self._native_hook_stopped or self._native_hook_error is not None):
+                return
+            if not (self._game_setting_hotkeys_enabled() or self.is_hook_run_control_active()):
+                return
+            if self._connected_game_pid and self._connected_game_pid != pid:
+                self._connected_game_pid = None
+                self._log("[*] Game Integration disconnected.")
+            if self._connection_target != pid:
+                self._connection_target = pid
+                self._connection_attempts = 0
+            if not pid or pid == self._connected_game_pid or self._connection_attempts >= 10:
+                return
+            if self.attached_game_process_id() not in (None, pid):
+                return
+            # Bound startup retries for a game that never becomes ready.
+            # Explicit actions can still connect later through the same loader.
+            self._connection_attempts += 1
+            try:
+                result = loader.inject_once(expected_pid=pid)
+            except HookProcessNotFoundError:
+                return
+            except (HookDllAccessError, OSError) as exc:
+                self._disable_unavailable_integration(exc)
+            except HookLoadError as exc:
+                if isinstance(exc, HookProcessNotReadyError) and self._connection_attempts < 10:
+                    return
+                self._connection_attempts = 10
+                self._log(f"[WAIT] Game Integration could not connect. {exc}", tag="warning")
+            else:
+                if not self._native_hook_stopped:
+                    self.report_game_integration_ready(result.pid)
+
     def report_game_integration_ready(self, pid: int | None) -> None:
         # Only a completed operation confirms a connection. A prepared
         # component on disk or an enabled preference does not.
@@ -215,11 +269,12 @@ class RunControl:
             # Only the bundled helper for the supported game is eligible.
             loader = NativeHookLoader("Megabonk.exe", base_path=paths.source_path())
             if not loader.dll_path.is_file():
-                raise HookLoadError(f"BonkHook.dll is missing from {loader.dll_path}.")
+                raise HookDllAccessError(f"Game Integration is missing from {loader.dll_path}.")
         except (HookLoadError, OSError) as exc:
             self._disable_unavailable_integration(exc)
             return None
         self._native_hook_loader = loader
+        self._connection_target = None
         # Shutdown may have started during construction. The loader has
         # not touched the game yet, so it is safe to discard it here.
         if self._native_hook_stopped:

@@ -1456,6 +1456,9 @@ class SettingsDialog(QDialog):
         hotkeys_layout.addWidget(_settings_group_label(l10n.tr('Game setting hotkeys')))
         hotkeys_layout.addWidget(self.native_hook_hotkeys_enabled_var, 0, Qt.AlignLeft)
         self.integration_notices = []
+        self.integration_recovery_buttons = []
+        self.integration_stale_notices = []
+        self.integration_restored_notices = []
         for section in (restart_layout, hotkeys_layout):
             notice = l10n.localized(QLabel, l10n.tr('Game setting hotkeys and background restart are off for this session. Keyboard restart is available while MegaBonk is focused.'))
             notice.setObjectName("dialogHint")
@@ -1463,6 +1466,22 @@ class SettingsDialog(QDialog):
             notice.setVisible(getattr(self.master, "game_integration_unavailable", False) is True)
             section.addWidget(notice)
             self.integration_notices.append(notice)
+            stale_notice = l10n.localized(QLabel, l10n.tr('Close MegaBonk and restart BonkScanner to update the game component.'))
+            stale_notice.setObjectName("dialogHint")
+            stale_notice.setWordWrap(True)
+            section.addWidget(stale_notice)
+            self.integration_stale_notices.append(stale_notice)
+            restored_notice = l10n.localized(QLabel, l10n.tr('The component was restored. Restart BonkScanner to use Game Integration.'))
+            restored_notice.setObjectName("dialogHint")
+            restored_notice.setWordWrap(True)
+            section.addWidget(restored_notice)
+            self.integration_restored_notices.append(restored_notice)
+            button = l10n.localized(QPushButton, l10n.tr('Restore Game Integration component'))
+            button.setVisible(getattr(self.master, "game_integration_unavailable", False) is True)
+            button.clicked.connect(self._restore_game_integration)
+            section.addWidget(button, 0, Qt.AlignLeft)
+            self.integration_recovery_buttons.append(button)
+        self._refresh_integration_recovery()
         native_keys_note = l10n.localized(QLabel, l10n.tr('These shortcuts only work while the MegaBonk window is active.'))
         native_keys_note.setObjectName("dialogHint")
         native_keys_note.setWordWrap(True)
@@ -1749,6 +1768,52 @@ class SettingsDialog(QDialog):
         self.restart_access_notice.hide()
         for notice in self.integration_notices:
             notice.show()
+        self._refresh_integration_recovery()
+
+    def _refresh_integration_recovery(self) -> None:
+        unavailable = getattr(self.master, "game_integration_unavailable", False) is True
+        restored = getattr(self.master, "game_integration_restored", False) is True
+        stale = getattr(self.master, "game_integration_stale", False) is True
+        for notice in self.integration_stale_notices:
+            notice.setVisible(unavailable and stale)
+        for notice in self.integration_restored_notices:
+            notice.setVisible(unavailable and restored)
+        for button in self.integration_recovery_buttons:
+            button.setVisible(unavailable and not stale)
+            button.setEnabled(not restored and not bool(config.profile_read_only_reason()))
+
+    def _restore_game_integration(self) -> None:
+        if (getattr(self.master, "game_integration_unavailable", False) is not True
+                or getattr(self.master, "game_integration_restored", False) is True
+                or getattr(self.master, "game_integration_stale", False) is True
+                or config.profile_read_only_reason()):
+            self._refresh_integration_recovery()
+            return
+        if not ask_app_confirmation(
+            self, title=l10n.tr('Restore Game Integration component?'),
+            subtitle=l10n.tr('Game Integration'),
+            message=l10n.tr('Review your security software’s protection history and decision before restoring the component. Restore it only if you trust and allow it.'),
+            confirm_text=l10n.tr('Restore component'),
+            note=l10n.tr('Restart BonkScanner after restoration to use Game Integration.'),
+        ):
+            return
+        # The profile could become read-only while the confirmation is open.
+        if config.profile_read_only_reason():
+            self._refresh_integration_recovery()
+            return
+        try:
+            from infra import paths
+            from infra.hook_loader import NativeHookLoader
+            NativeHookLoader.restore_component(base_path=paths.source_path())
+        except Exception as exc:
+            QMessageBox.warning(self, l10n.tr('Restoration failed'),
+                                str(l10n.tr('The component could not be restored. Check your security software and try again.'))
+                                + "\n\n" + html.escape(str(exc)))
+            return
+        self.master.game_integration_restored = True
+        self._refresh_integration_recovery()
+        QMessageBox.information(self, l10n.tr('Component restored'),
+                                l10n.tr('The component was restored. Restart BonkScanner to use Game Integration.'))
 
     def _on_settings_tab_changed(self, _index: int) -> None:
         self._refresh_restart_access()

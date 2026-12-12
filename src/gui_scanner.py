@@ -346,6 +346,8 @@ class Scanner:
         if self._is_shutting_down():
             return
 
+        self._run_control.check_game_integration()
+
         elapsed = 0
         rpm = 0.0
         with self._filters.state_lock:

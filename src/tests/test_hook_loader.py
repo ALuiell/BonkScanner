@@ -105,6 +105,16 @@ class FailingNativeHookLoader(FakeNativeHookLoader):
 
 
 class NativeHookLoaderTests(unittest.TestCase):
+    def setUp(self) -> None:
+        from types import SimpleNamespace
+
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        context = SimpleNamespace(data_dir=Path(temporary.name), mode="source", recommended_dir=None)
+        patcher = patch("infra.data_storage.storage_context", return_value=context)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_partial_module_enumeration_is_treated_as_transient_startup(self) -> None:
         class _ModuleEnumerationLoader(NativeHookLoader):
             def __init__(self) -> None:
@@ -236,9 +246,8 @@ class NativeHookLoaderTests(unittest.TestCase):
     def test_resolve_default_dll_path_uses_base_path(self) -> None:
         base = Path("C:/BonkScanner")
 
-        path = NativeHookLoader.resolve_dll_path(base_path=base)
-
-        self.assertEqual(path, (base / NativeHookLoader.DEFAULT_RELATIVE_DLL).resolve())
+        with self.assertRaisesRegex(HookDllAccessError, "bundled native helper DLL is missing"):
+            NativeHookLoader.resolve_dll_path(base_path=base)
 
     def test_source_build_uses_a_runtime_copy_instead_of_locking_publish_output(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -252,7 +261,7 @@ class NativeHookLoaderTests(unittest.TestCase):
             with patch.object(NativeHookLoader, "_persistent_hook_cache_dir", return_value=cache_dir):
                 path = NativeHookLoader.resolve_dll_path(base_path=source_root)
 
-            self.assertEqual(path, cache_dir / "BonkHook.dll")
+            self.assertEqual(path, cache_dir / "BonkScanner.GameIntegration.dll")
             self.assertEqual(path.read_bytes(), b"source hook")
             self.assertNotEqual(path, source_dll)
 
@@ -313,11 +322,11 @@ class NativeHookLoaderTests(unittest.TestCase):
                 sys._MEIPASS = str(bundle_root)
                 sys.executable = str(executable_dir / "BonkScanner.exe")
 
-                path = NativeHookLoader.resolve_dll_path(base_path=Path("C:/BonkScanner"))
+                cache_dir = Path(temp_dir) / "profile" / "game_integration"
+                with patch.object(NativeHookLoader, "_persistent_hook_cache_dir", return_value=cache_dir):
+                    path = NativeHookLoader.resolve_dll_path(base_path=Path("C:/BonkScanner"))
 
-                expected = (
-                    executable_dir / ".bonkscanner-native-hook" / "BonkHook.dll"
-                ).resolve()
+                expected = cache_dir / "BonkScanner.GameIntegration.dll"
                 self.assertEqual(path, expected)
                 self.assertTrue(path.exists())
                 self.assertEqual(path.read_bytes(), b"bundled hook")
@@ -342,6 +351,53 @@ class NativeHookLoaderTests(unittest.TestCase):
             finally:
                 restore_sys_attr("frozen", old_frozen)
                 restore_sys_attr("_MEIPASS", old_meipass)
+
+    def test_removed_folder_requires_explicit_restore(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            bundle = root / "bundle"
+            component = bundle / NativeHookLoader.DEFAULT_RELATIVE_DLL
+            component.parent.mkdir(parents=True)
+            component.write_bytes(b"trusted component")
+            folder = root / "profile" / "game_integration"
+            with patch.object(NativeHookLoader, "_persistent_hook_cache_dir", return_value=folder):
+                target = NativeHookLoader.resolve_dll_path(base_path=bundle)
+                target.unlink()
+                folder.rmdir()
+                with self.assertRaises(HookDllAccessError):
+                    NativeHookLoader.resolve_dll_path(base_path=bundle)
+                self.assertFalse(folder.exists())
+                self.assertEqual(NativeHookLoader.restore_component(base_path=bundle), target)
+                self.assertEqual(target.read_bytes(), b"trusted component")
+
+    def test_restore_respects_profile_write_block(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            component = root / NativeHookLoader.DEFAULT_RELATIVE_DLL
+            component.parent.mkdir(parents=True)
+            component.write_bytes(b"trusted component")
+            folder = root / "profile" / "game_integration"
+            with patch.object(NativeHookLoader, "_persistent_hook_cache_dir", return_value=folder), patch(
+                "infra.data_storage.require_profile_write", side_effect=PermissionError("read-only")
+            ):
+                with self.assertRaises(HookDllAccessError):
+                    NativeHookLoader.restore_component(base_path=root)
+            self.assertFalse(folder.exists())
+
+    def test_component_directory_follows_profile_selection(self) -> None:
+        from types import SimpleNamespace
+
+        legacy = Path("legacy")
+        recommended = Path("recommended")
+        selected = Path("selected")
+        with patch("infra.data_storage.storage_context", return_value=SimpleNamespace(
+            mode="legacy", data_dir=legacy, recommended_dir=recommended
+        )):
+            self.assertEqual(NativeHookLoader._persistent_hook_cache_dir(), recommended / "game_integration")
+        with patch("infra.data_storage.storage_context", return_value=SimpleNamespace(
+            mode="local", data_dir=selected, recommended_dir=recommended
+        )):
+            self.assertEqual(NativeHookLoader._persistent_hook_cache_dir(), selected / "game_integration")
 
     def test_file_digest_raises_hook_dll_access_error_for_missing_file(self) -> None:
         missing_path = Path("C:/definitely-missing/BonkHook.dll")
@@ -414,6 +470,9 @@ class NativeHookLoaderTests(unittest.TestCase):
                 sys.frozen = True
                 sys._MEIPASS = str(bundle_root)
                 sys.executable = str(executable_dir / "BonkScanner.exe")
+                cache_patch = patch.object(NativeHookLoader, "_persistent_hook_cache_dir", return_value=Path(temp_dir) / "profile" / "game_integration")
+                cache_patch.start()
+                self.addCleanup(cache_patch.stop)
                 cached_dll = NativeHookLoader.resolve_dll_path()
                 cached_dll.unlink()
                 loader = FakeNativeHookLoader(dll_path=cached_dll)

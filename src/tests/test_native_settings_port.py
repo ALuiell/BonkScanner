@@ -272,3 +272,74 @@ def test_unavailable_notice_survives_dismissal_and_settings_reopen_without_chang
             owner.window.close()
             owner.window.deleteLater()
             app.processEvents()
+
+
+def test_manual_component_recovery_requires_confirmation_and_stays_disabled_after_success():
+    from PySide6.QtWidgets import QApplication
+    from infra.hook_loader import NativeHookLoader
+
+    app = QApplication.instance() or QApplication([])
+    owner = MagicMock()
+    owner.game_integration_unavailable = True
+    owner.game_integration_stale = False
+    owner.game_integration_restored = False
+    with (patch.object(config, 'get_game_reset_time', return_value=None),
+          patch.object(config, 'profile_read_only_reason', return_value=''),
+          patch('ui.dialogs.ask_app_confirmation', return_value=False) as confirm,
+          patch.object(NativeHookLoader, 'restore_component', create=True) as restore,
+          patch('ui.dialogs.QMessageBox.information') as info):
+        view = SettingsDialog(None, master=owner)
+        try:
+            assert all(not b.isHidden() and b.isEnabled() for b in view.integration_recovery_buttons)
+            view.integration_recovery_buttons[0].click()
+            restore.assert_not_called()
+            confirm.return_value = True
+            view.integration_recovery_buttons[1].click()
+            restore.assert_called_once()
+            assert 'base_path' in restore.call_args.kwargs
+            assert all(not b.isEnabled() for b in view.integration_recovery_buttons)
+            info.assert_called_once()
+            view._restore_game_integration()
+            restore.assert_called_once()
+            view.close()
+            view = SettingsDialog(None, master=owner)
+            assert all(not b.isEnabled() for b in view.integration_recovery_buttons)
+        finally:
+            view.close()
+            view.deleteLater()
+            app.processEvents()
+
+
+def test_recovery_failure_read_only_and_stale_are_guarded():
+    from PySide6.QtWidgets import QApplication
+    from infra.hook_loader import NativeHookLoader
+
+    app = QApplication.instance() or QApplication([])
+    owner = MagicMock(game_integration_unavailable=True, game_integration_stale=False,
+                      game_integration_restored=False)
+    with (patch.object(config, 'get_game_reset_time', return_value=None),
+          patch.object(config, 'profile_read_only_reason', return_value='') as readonly,
+          patch('ui.dialogs.ask_app_confirmation', return_value=True) as confirm,
+          patch.object(NativeHookLoader, 'restore_component', side_effect=OSError('denied'), create=True) as restore,
+          patch('ui.dialogs.QMessageBox.warning') as warning):
+        view = SettingsDialog(None, master=owner)
+        try:
+            view._restore_game_integration()
+            warning.assert_called_once()
+            assert all(b.isEnabled() for b in view.integration_recovery_buttons)
+            readonly.return_value = 'read-only'
+            view._restore_game_integration()
+            assert restore.call_count == 1
+            assert all(not b.isEnabled() for b in view.integration_recovery_buttons)
+            readonly.return_value = ''
+            owner.game_integration_stale = True
+            view.show_integration_unavailable()
+            assert all(b.isHidden() for b in view.integration_recovery_buttons)
+            assert all(not label.isHidden() for label in view.integration_stale_notices)
+            view._restore_game_integration()
+            assert restore.call_count == 1
+            assert confirm.call_count == 1
+        finally:
+            view.close()
+            view.deleteLater()
+            app.processEvents()

@@ -68,7 +68,7 @@ class NativeHookLoader:
         "net8.0",
         "win-x64",
         "publish",
-        "BonkHook.dll",
+        "BonkScanner.GameIntegration.dll",
     )
 
     PROCESS_CREATE_THREAD = 0x0002
@@ -173,27 +173,26 @@ class NativeHookLoader:
         if dll_path:
             return Path(dll_path).expanduser().resolve()
 
-        if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
-            bundle_root = Path(sys._MEIPASS)
-            bundled_dll = (bundle_root / cls.DEFAULT_RELATIVE_DLL).resolve()
-            return cls._resolve_persistent_bundled_dll(bundled_dll)
-        if base_path:
-            root = Path(base_path)
-        else:
-            root = Path.cwd()
+        source_dll = cls._bundled_component(base_path)
+        return cls._resolve_persistent_bundled_dll(source_dll)
 
-        source_dll = (root / cls.DEFAULT_RELATIVE_DLL).resolve()
-        # Never inject the build output itself. Windows locks a loaded image,
-        # which made the next native build fail until the game was closed.
-        # Source runs now use the same stable runtime copy as packaged builds;
-        # an explicit NATIVE_HOOK_DLL_PATH remains an intentional direct path.
-        if source_dll.exists():
-            return cls._resolve_persistent_bundled_dll(source_dll, source_root=root)
-        return source_dll
+    @classmethod
+    def _bundled_component(cls, base_path: str | os.PathLike[str] | None) -> Path:
+        root = (
+            Path(sys._MEIPASS)
+            if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS")
+            else Path(base_path or Path.cwd())
+        )
+        return (root / cls.DEFAULT_RELATIVE_DLL).resolve()
+
+    @classmethod
+    def restore_component(cls, *, base_path: str | os.PathLike[str] | None = None) -> Path:
+        """Restore the shipped component after explicit user confirmation."""
+        return cls._resolve_persistent_bundled_dll(cls._bundled_component(base_path), restore=True)
 
     @classmethod
     def _resolve_persistent_bundled_dll(
-        cls, bundled_dll: Path, *, source_root: Path | None = None
+        cls, bundled_dll: Path, *, restore: bool = False
     ) -> Path:
         if not bundled_dll.exists():
             raise HookDllAccessError(
@@ -203,37 +202,50 @@ class NativeHookLoader:
                 )
             )
 
-        cache_root = cls._persistent_hook_cache_dir(source_root)
+        from infra import data_storage
+
+        context = data_storage.storage_context()
+        cache_root = cls._persistent_hook_cache_dir()
         target_path = cache_root / bundled_dll.name
+        marker = cache_root.parent / data_storage.INTEGRATION_MARKER
+        separate_lock = None
         try:
-            cache_root.mkdir(parents=True, exist_ok=False)
-        except FileExistsError as exc:
-            # An existing runtime directory with a missing component may
-            # reflect a quarantine. A scanner restart is not permission to
-            # put the file back. Leave the directory and bundle untouched.
-            if not target_path.is_file():
-                raise HookDllAccessError(
-                    cls._format_dll_access_error(
-                        target_path, "Game Integration is missing from its existing folder."
-                    )
-                ) from exc
-        except OSError as exc:
+            data_storage.require_profile_write(context.data_dir)
+            data_storage._reject_linked_destination(cache_root.parent, target_path)
+            data_storage._reject_linked_destination(cache_root.parent, marker)
+            if context.mode == "legacy":
+                separate_lock = data_storage._ProcessFileLock(cache_root.parent / data_storage.DATA_LOCK_NAME)
+                if not separate_lock.acquire():
+                    raise PermissionError("The recommended data folder is in use.")
+            else:
+                data_storage.require_profile_write(target_path)
+            if not target_path.is_file() and not restore and (marker.exists() or cache_root.exists()):
+                raise HookDllAccessError(cls._format_dll_access_error(target_path, "Game Integration is missing from its existing folder."))
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            if not marker.exists():
+                marker.touch(exist_ok=False)
+            cache_root.mkdir(parents=True, exist_ok=True)
+            return cls._sync_persistent_dll_copy(bundled_dll, target_path)
+        except (OSError, data_storage.StorageError) as exc:
             raise HookDllAccessError(
                 cls._format_dll_access_error(
                     cache_root,
                     f"Could not create the native helper runtime directory: {exc}",
                 )
             ) from exc
-        copied_path = cls._sync_persistent_dll_copy(bundled_dll, target_path)
-        return copied_path if copied_path is not None else bundled_dll
+        finally:
+            if separate_lock is not None:
+                separate_lock.release()
 
     @staticmethod
-    def _persistent_hook_cache_dir(source_root: Path | None = None) -> Path:
-        root = Path(sys.executable).resolve().parent if source_root is None else source_root.resolve().parent
-        return root / ".bonkscanner-native-hook"
+    def _persistent_hook_cache_dir() -> Path:
+        from infra.data_storage import INTEGRATION_COMPONENT, storage_context
+        context = storage_context()
+        root = context.recommended_dir if context.mode == "legacy" else context.data_dir
+        return (root or context.data_dir) / INTEGRATION_COMPONENT.parent
 
     @classmethod
-    def _sync_persistent_dll_copy(cls, source_path: Path, target_path: Path) -> Path | None:
+    def _sync_persistent_dll_copy(cls, source_path: Path, target_path: Path) -> Path:
         if cls._same_file_contents(source_path, target_path):
             return target_path
 
@@ -252,7 +264,7 @@ class NativeHookLoader:
                 pass
             if target_path.exists():
                 raise HookStaleDllError(
-                    "The cached BonkHook.dll differs from this build and could not be "
+                    f"The cached {target_path.name} differs from this build and could not be "
                     "replaced. Close and restart MegaBonk to unload the old hook, "
                     "then restart BonkScanner."
                 ) from exc
@@ -449,7 +461,7 @@ class NativeHookLoader:
                         self._injected_pids.discard(result.pid)
             except HookExportNotFoundError as exc:
                 raise HookStaleDllError(
-                    "The loaded BonkHook.dll has no RequestPause export. Close and "
+                    f"The loaded {self.dll_path.name} has no RequestPause export. Close and "
                     "restart MegaBonk to unload the old hook, then restart BonkScanner."
                 ) from exc
             if exit_code != 0:
@@ -617,7 +629,7 @@ class NativeHookLoader:
             remote_module, remote_path = remote
             if not self._same_windows_path(remote_path, self.dll_path):
                 raise HookLoadError(
-                    "A different BonkHook.dll is already loaded in the game: "
+                    f"A different {self.dll_path.name} is already loaded in the game: "
                     f"'{remote_path}'. Close the game once before switching helper builds."
                 )
 

@@ -1223,6 +1223,53 @@ class FocusWaitTests(unittest.TestCase):
         loader.request_pause.assert_called_once_with()
         self.assertEqual(keyboard.press_and_release_calls, [])
 
+    def test_game_integration_connects_on_launch_and_reconnects_without_a_restart_request(self):
+        control = build_run_control()
+        loader = control._native_hook_loader = Mock()
+        control.find_game_process_id = Mock(side_effect=[None, 1234, 1234, 5678])
+        control._process_id_matches_name = Mock(side_effect=[True, False])
+        loader.inject_once.side_effect = [
+            gui_run_control.HookProcessNotReadyError("loading"),
+            SimpleNamespace(pid=1234), SimpleNamespace(pid=5678),
+        ]
+        with (
+            patch.object(config, "NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED", True),
+            patch.object(config, "profile_read_only_reason", return_value=""),
+            patch.object(gui_run_control, "os", SimpleNamespace(name="nt")),
+        ):
+            for expected in (None, None, 1234, 1234, 5678):
+                control.check_game_integration()
+                control._connection_worker.join(2)
+                self.assertFalse(control._connection_worker.is_alive())
+                self.assertEqual(control._connected_game_pid, expected)
+        self.assertEqual([args.kwargs["expected_pid"] for args in loader.inject_once.call_args_list],
+                         [1234, 1234, 5678])
+        loader.request_restart_run.assert_not_called()
+
+    def test_queued_connection_respects_disable_access_shutdown_and_missing_component(self):
+        control = build_run_control()
+        loader = control._native_hook_loader = Mock()
+        control.find_game_process_id = Mock(return_value=1234)
+        control._show_integration_error = notify = Mock()
+        with (
+            patch.multiple(config, NATIVE_HOOK_ENABLED=True, NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED=False),
+            patch.object(config, "profile_read_only_reason", return_value=""),
+            patch.object(gui_run_control, "os", SimpleNamespace(name="nt")),
+        ):
+            control._connect_game_integration(loader)
+            config.NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED = True
+            control._connect_game_integration(Mock())
+            control._native_hook_stopped = True
+            control._connect_game_integration(loader)
+            loader.inject_once.assert_not_called()
+            control._native_hook_stopped = False
+            loader.inject_once.side_effect = gui_run_control.HookDllAccessError("missing")
+            control._connect_game_integration(loader)
+            control.check_game_integration()
+            loader.inject_once.assert_called_once_with(expected_pid=1234)
+            notify.assert_called_once_with(False, "missing")
+            self.assertTrue(control.is_keyboard_run_control_active())
+
     def test_free_game_hotkeys_survive_premium_changes_without_unlocking_restart(self):
         keyboard = FakeKeyboardModule()
         control = build_run_control()

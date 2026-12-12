@@ -20,7 +20,7 @@ LOCK = ROOT / "scripts" / "requirements-build.lock.txt"
 INPUTS = ROOT / "build" / "bonkscanner-build-inputs.json"
 EXE = ROOT / "dist" / "BonkScanner.exe"
 RECEIPT = ROOT / "dist" / "BonkScanner.build.json"
-NATIVE_DLL_RELATIVE = Path("native/BonkHook/bin/Release/net8.0/win-x64/publish/BonkHook.dll")
+NATIVE_DLL_RELATIVE = Path("native/BonkHook/bin/Release/net8.0/win-x64/publish/BonkScanner.GameIntegration.dll")
 NATIVE_DLL = ROOT / "src" / NATIVE_DLL_RELATIVE
 
 

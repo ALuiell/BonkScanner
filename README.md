@@ -230,12 +230,18 @@ files on disk or change drop rates, character stats or item balance.
   continue after Alt+Tab and request a pause when a map matches. Check the
   log for confirmation that the game actually paused.
 
+After confirmation, BonkScanner connects automatically when MegaBonk starts.
+The runtime copy is `game_integration/BonkScanner.GameIntegration.dll` in your
+selected data folder. Legacy profiles stay in place and use the recommended
+data folder for this component.
+
 Turning off both options disconnects Game Integration. The component stays
 in memory until MegaBonk closes. If its file becomes unavailable, the scanner
 disables these features for the session. Review the warning and your security
-software's protection history. If the component is missing from an existing
-integration folder, restarting the scanner leaves that file missing. A notice
-in both settings tabs explains why saved options are unavailable.
+software's protection history. If you trust the component and it is allowed,
+choose **Restore Game Integration component** in **Hotkeys** or **Restart**,
+confirm, and restart BonkScanner. Removing the component folder also requires
+manual restoration. If an update is pending, close MegaBonk first.
 Keyboard restart still requires game focus.
 
 ## Linux

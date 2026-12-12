@@ -166,6 +166,21 @@ class DataStorageTests(unittest.TestCase):
         self.assertEqual((self.local / "config.json").read_bytes(), originals["config.json"])
         self.assertEqual(marker.read_bytes(), b"existing")
 
+    def test_migration_preserves_component_and_loss_marker(self) -> None:
+        self.write_legacy_profile()
+        folder = self.install / "game_integration"
+        folder.mkdir()
+        (folder / "BonkScanner.GameIntegration.dll").write_bytes(b"component")
+        (self.install / ".game-integration-installed").write_bytes(b"")
+        self.initialize()
+        with self.frozen():
+            self.assertTrue(data_storage.request_migration().success)
+        data_storage._reset_for_tests()
+        migrated = self.initialize()
+        self.assertEqual(migrated.migration_status, "success")
+        self.assertEqual((self.local / "game_integration" / "BonkScanner.GameIntegration.dll").read_bytes(), b"component")
+        self.assertTrue((self.local / ".game-integration-installed").is_file())
+
     def test_migration_copies_verifies_and_keeps_originals(self) -> None:
         originals = self.write_legacy_profile()
         self.initialize()
@@ -193,6 +208,33 @@ class DataStorageTests(unittest.TestCase):
         self.assertFalse((self.local / "vod_metadata_index.json").exists())
         for relative, payload in originals.items():
             self.assertEqual((self.install / relative).read_bytes(), payload)
+
+    def test_legacy_component_marker_is_carried_to_custom_profile(self) -> None:
+        from infra.hook_loader import HookDllAccessError, NativeHookLoader
+
+        self.write_legacy_profile()
+        bundle = self.root / "bundle"
+        shipped = bundle / NativeHookLoader.DEFAULT_RELATIVE_DLL
+        shipped.parent.mkdir(parents=True)
+        shipped.write_bytes(b"component")
+        custom = self.root / "my-data"
+        with self.frozen():
+            data_storage.initialize_storage(acquire_active_lock=True)
+            component = NativeHookLoader.resolve_dll_path(base_path=bundle)
+            self.assertEqual(component.parent, self.local / "game_integration")
+            component.unlink()
+            component.parent.rmdir()
+            self.assertTrue(data_storage.request_migration(custom).success)
+        data_storage._reset_for_tests()
+        with self.frozen():
+            migrated = data_storage.initialize_storage(acquire_active_lock=True)
+            self.assertEqual(migrated.migration_status, "success")
+            self.assertTrue((custom / ".game-integration-installed").is_file())
+            with self.assertRaises(HookDllAccessError):
+                NativeHookLoader.resolve_dll_path(base_path=bundle)
+            self.assertFalse((custom / "game_integration").exists())
+            restored = NativeHookLoader.restore_component(base_path=bundle)
+            self.assertEqual(restored.read_bytes(), b"component")
 
     def test_legacy_profile_can_move_to_selected_folder(self) -> None:
         originals = self.write_legacy_profile()

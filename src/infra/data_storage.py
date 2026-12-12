@@ -39,7 +39,9 @@ PROFILE_FILES = CONFIG_FILE_NAMES + tuple(name + ".bak" for name in CONFIG_FILE_
     "vod_metadata_index.json",
 )
 PROFILE_DIRECTORIES = ("stats_recordings", "vods")
-MIGRATION_FILES = PROFILE_FILES + ("supporter_access_cache.json",)
+INTEGRATION_COMPONENT = Path("game_integration/BonkScanner.GameIntegration.dll")
+INTEGRATION_MARKER = ".game-integration-installed"
+MIGRATION_FILES = PROFILE_FILES + ("supporter_access_cache.json", INTEGRATION_MARKER)
 MIGRATION_DIRECTORIES = PROFILE_DIRECTORIES + ("logs",)
 LEGACY_CLEANUP_FILES = MIGRATION_FILES + ("merchant_history.jsonl.lock", "roll_history.json.lock")
 
@@ -362,6 +364,10 @@ def _iter_tree_files(root: Path) -> Iterable[Path]:
 
 def _migration_sources(source: Path) -> tuple[tuple[Path, Path], ...]:
     pairs: list[tuple[Path, Path]] = []
+    component = source / INTEGRATION_COMPONENT
+    _reject_linked_destination(source, component)
+    if component.is_file():
+        pairs.append((component, INTEGRATION_COMPONENT))
     for name in MIGRATION_FILES:
         path = source / name
         if path.exists() and _is_reparse_point(path):
@@ -384,6 +390,10 @@ def _migration_sources(source: Path) -> tuple[tuple[Path, Path], ...]:
 
 def _legacy_cleanup_targets(source: Path) -> tuple[Path, ...]:
     targets: list[Path] = []
+    component = source / INTEGRATION_COMPONENT
+    if component.is_file():
+        _reject_linked_destination(source, component)
+        targets.append(component)
     for name in LEGACY_CLEANUP_FILES:
         path = source / name
         if path.exists() or path.is_symlink():
@@ -420,7 +430,7 @@ def _remove_legacy_cleanup_target(path: Path) -> None:
 def legacy_data_exists(source: Path) -> bool:
     try:
         return bool(_legacy_cleanup_targets(Path(source)))
-    except OSError:
+    except (OSError, StorageError):
         # Keep the action available so the cleanup service can report the
         # concrete access error instead of silently hiding the button.
         return True
@@ -750,6 +760,7 @@ def _perform_pending_migration(
     staging = target / f".migration-{key}"
     source_lock = _ProcessFileLock(source / DATA_LOCK_NAME)
     target_lock = _ProcessFileLock(target / DATA_LOCK_NAME)
+    component_lock = None
     published: list[Path] = []
     journal_path = _journal_path(target, key)
     entry_before = dict(entry)
@@ -768,6 +779,18 @@ def _perform_pending_migration(
             raise StorageError("The source data folder is in use by another BonkScanner instance.")
         if not target_lock.acquire():
             raise StorageError("The destination data folder is in use by another BonkScanner instance.")
+        carry_component_marker = (
+            _context_from_state(installation, recommended, key, state).mode == "legacy"
+            and _normalized_path(target) != _normalized_path(recommended)
+        )
+        if carry_component_marker:
+            component_lock = _ProcessFileLock(recommended / DATA_LOCK_NAME)
+            if not component_lock.acquire():
+                raise StorageError("The recommended data folder is in use by another BonkScanner instance.")
+            carry_component_marker = (
+                (recommended / INTEGRATION_MARKER).exists()
+                or (recommended / INTEGRATION_COMPONENT.parent).exists()
+            )
         if not _profile_exists(source):
             raise StorageError(f"The source data folder has no BonkScanner profile: {source}")
         _guard_other_installation_journals(target, state, key)
@@ -802,6 +825,11 @@ def _perform_pending_migration(
             copied = _file_signature(destination)
             if copied[0] != before[relative][0] or copied[2] != before[relative][2]:
                 raise StorageError(f"Migration verification failed for {relative}.")
+
+        if carry_component_marker:
+            # The legacy component lives outside the profile being moved.
+            # Preserve its loss state without copying from another profile.
+            (staging / INTEGRATION_MARKER).touch(exist_ok=True)
 
         current_sources = _migration_sources(source)
         current_relatives = tuple(relative for _, relative in current_sources)
@@ -887,6 +915,8 @@ def _perform_pending_migration(
             pass
         target_lock.release()
         source_lock.release()
+        if component_lock is not None:
+            component_lock.release()
 
 
 def _context_from_state(

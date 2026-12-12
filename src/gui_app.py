@@ -121,6 +121,7 @@ class MegabonkApp:
         # reused for a widget in the next dialog.
         self._settings_dialog = None
         self.game_integration_unavailable = False
+        self.game_integration_stale = False
 
         suffix = l10n.tr(' — Read-only profile') if config.profile_read_only_reason() else ''
         l10n.display(self, 'setWindowTitle', l10n.tr('BonkScanner v{p0}{p1}', p0=CURRENT_VERSION, p1=suffix))
@@ -463,6 +464,7 @@ class MegabonkApp:
         # Keep a visible explanation next to both saved preferences, even
         # after the one-time warning is dismissed or Settings is reopened.
         self.game_integration_unavailable = True
+        self.game_integration_stale = stale
         settings = self.__dict__.get("_settings_dialog")
         if settings is not None:
             settings.show_integration_unavailable()
