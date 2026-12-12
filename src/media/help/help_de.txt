@@ -139,7 +139,9 @@ Einstellungen, Daten und Updates
 -------------------------------
 Tastenkürzel steuern Scan, Reset, Aufnahme und Overlay-Bearbeitung. Die automatische Aufnahme beginnt, sobald ein laufender Durchlauf erkannt wird. Der automatische Start des Overlays wird im eigenen Tab eingestellt.
 
-Die Tastenkürzel lassen sich im Tab Tastenkürzel ändern. Die Tastenkürzel für Spieleinstellungen sind kostenlos und funktionieren auch im Hintergrund. Sie lassen sich unabhängig vom Neustart im Hintergrund aktivieren. Standardmäßig schaltet F11 das Überspringen von Truhenanimationen um, F10 die automatische Auswahl beim Stufenaufstieg und F7 die Partikeltransparenz.
+Die Tastenkürzel lassen sich im Tab Tastenkürzel ändern. Die Tastenkürzel für Spieleinstellungen sind kostenlos und funktionieren nur bei aktivem MegaBonk-Fenster. Sie lassen sich unabhängig vom Neustart im Hintergrund aktivieren. Standardmäßig schaltet F11 das Überspringen von Truhenanimationen um, F10 die automatische Auswahl beim Stufenaufstieg und F7 die Partikeltransparenz.
+
+Nach deiner Bestätigung lädt BonkScanner die Spielintegration in MegaBonk. Sie steuert die Tastenkürzel und den Neustart im Hintergrund mit Pause bei einem Treffer. Wenn sie nicht verfügbar ist, lies die Details der Warnung. Für den Neustart per Tastatur muss das Spielfenster aktiv sein.
 
 Mit Premium lässt sich im Tab Neustart der Neustart im Hintergrund einschalten. Die Suche läuft nach Alt+Tab weiter und pausiert bei einer passenden Karte.
 

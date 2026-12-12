@@ -150,8 +150,6 @@ class NativeHookLoader:
         base_path: str | os.PathLike[str] | None = None,
     ) -> None:
         self.process_name = process_name
-        self._dll_path_override = dll_path
-        self._base_path = base_path
         self.dll_path = self.resolve_dll_path(dll_path=dll_path, base_path=base_path)
         self._injected_pids: set[int] = set()
         self._engaged_pid: int | None = None
@@ -288,9 +286,7 @@ class NativeHookLoader:
         with self._operation_lock:
             if getattr(self, "_closed", False):
                 raise HookLoadError("Native hook loader is already disconnected.")
-            self._refresh_missing_default_dll_path()
-            if not self.dll_path.exists():
-                raise HookLoadError(f"Native hook DLL was not found: {self.dll_path}")
+            self._require_component_file()
 
             pid = self._find_process_id()
             if pid is None:
@@ -320,16 +316,19 @@ class NativeHookLoader:
             self._injected_pids.add(pid)
             return HookLoadResult(pid=pid, dll_path=self.dll_path, initialized=True)
 
-    def _refresh_missing_default_dll_path(self) -> None:
-        if self.dll_path.exists() or getattr(self, "_dll_path_override", None):
-            return
-        self.dll_path = self.resolve_dll_path(base_path=getattr(self, "_base_path", None))
+    def _require_component_file(self) -> None:
+        # A file disappearing during a session may be a security action.
+        # Never regenerate it or continue via a cached connection.
+        if not self.dll_path.is_file():
+            raise HookDllAccessError(f"Game Integration file is unavailable: {self.dll_path}")
 
     def request_restart_run(self, *, expected_pid: int | None = None) -> HookLoadResult:
         with self._operation_lock:
             if getattr(self, "_closed", False):
                 raise HookLoadError("Native hook loader is already disconnected.")
             connection = getattr(self, "_restart_connection", None)
+            if connection is not None:
+                self._require_component_file()
             if connection is not None and expected_pid is not None and connection.pid != expected_pid:
                 self._clear_restart_connection()
             cached_result = self._request_cached_restart()

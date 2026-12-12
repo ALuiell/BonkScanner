@@ -1227,6 +1227,8 @@ class FocusWaitTests(unittest.TestCase):
         keyboard = FakeKeyboardModule()
         control = build_run_control()
         control.is_game_window_active = lambda _name: False
+        foreground = Mock(return_value=None)
+        control.foreground_game_process_id = foreground
         access = Mock(return_value=False)
         control._has_native_restart_access = access
         loader = Mock()
@@ -1262,6 +1264,12 @@ class FocusWaitTests(unittest.TestCase):
                 self.assertTrue(completed.wait(2))
                 actions[key].assert_called_once_with()
 
+            with patch.object(gui_run_control.threading, "Thread") as worker:
+                for key in actions:
+                    for event in ("down", "up"):
+                        callback(SimpleNamespace(scan_code=keyboard.key_to_scan_codes(key)[0], event_type=event))
+                worker.assert_not_called()
+            foreground.return_value = 1234
             fire("f11")
             # A saved Premium preference alone cannot enable native restart.
             config.NATIVE_HOOK_ENABLED = True
@@ -1287,6 +1295,70 @@ class FocusWaitTests(unittest.TestCase):
             config.NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED = False
             control.apply_run_control_mode()
             loader.uninitialize.assert_called_once_with()
+            messages = [message for message, tag in control.calls["log"]]
+            self.assertEqual(messages.count("[+] Game Integration connected."), 1)
+            self.assertEqual(messages.count("[*] Game Integration disconnected."), 1)
+
+    def test_setting_shortcut_rechecks_focus_and_process_before_dispatch(self):
+        control = build_run_control()
+        control._game_setting_hotkeys_enabled = Mock(return_value=True)
+        control._native_hook_loader = loader = Mock()
+        action = "toggle_skip_chest_animation"
+        for current in (None, 5678, OSError("unavailable")):
+            control.foreground_game_process_id = Mock(side_effect=[1234, current])
+            with patch.object(gui_run_control.threading, "Thread") as worker:
+                control._start_game_setting_toggle(action, "Skip", 0)
+                control._toggle_game_setting(*worker.call_args.kwargs["args"])
+            self.assertFalse(control._pending_toggles)
+        loader.toggle_skip_chest_animation.assert_not_called()
+        control.attached_game_process_id = lambda: 4321
+        control.foreground_game_process_id = lambda _name: 1234
+        with patch.object(gui_run_control.threading, "Thread") as worker:
+            control._start_game_setting_toggle(action, "Skip", 0)
+            worker.assert_not_called()
+
+    def test_component_access_error_warns_once_and_does_not_retry_on_access_refresh(self):
+        for error, stale in ((gui_run_control.HookDllAccessError("missing"), False),
+                             (gui_run_control.HookStaleDllError("old version"), True)):
+            control = build_run_control()
+            control._show_integration_error = notify = Mock()
+            control._has_native_restart_access = lambda: True
+            with (
+                patch.object(gui_run_control, "os", SimpleNamespace(name="nt")),
+                patch.object(gui_run_control, "NativeHookLoader", side_effect=error) as factory,
+                patch.multiple(config, NATIVE_HOOK_ENABLED=True, NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED=True),
+                patch.object(config, "profile_read_only_reason", return_value=""),
+            ):
+                control.apply_run_control_mode()
+                control.on_supporter_access_changed()
+                control._start_game_setting_toggle("toggle_skip_chest_animation", "Skip", 0)
+                self.assertTrue(control.is_keyboard_run_control_active())
+                self.assertFalse(control._game_setting_hotkeys_enabled())
+                self.assertTrue(config.NATIVE_HOOK_ENABLED)
+                self.assertTrue(config.NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED)
+                factory.assert_called_once()
+                notify.assert_called_once_with(stale, str(error))
+
+    def test_file_loss_while_using_hotkey_stops_both_features(self):
+        control = build_run_control()
+        control._native_hook_loader = loader = Mock()
+        control._show_integration_error = notify = Mock()
+        control.foreground_game_process_id = lambda _name: 1234
+        control._has_native_restart_access = lambda: True
+        loader.toggle_particles_opacity.side_effect = gui_run_control.HookDllAccessError("missing")
+        with (
+            patch.object(gui_run_control, "os", SimpleNamespace(name="nt")),
+            patch.multiple(config, NATIVE_HOOK_ENABLED=True, NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED=True),
+            patch.object(config, "profile_read_only_reason", return_value=""),
+        ):
+            control.apply_run_control_mode()
+            self.assertTrue(control.is_hook_run_control_active())
+            control._toggle_game_setting("toggle_particles_opacity", "Opacity", 0, 1234)
+            control._toggle_game_setting("toggle_particles_opacity", "Opacity", 0, 1234)
+            loader.toggle_particles_opacity.assert_called_once_with()
+            loader.uninitialize.assert_called_once_with()
+            notify.assert_called_once_with(False, "missing")
+            self.assertTrue(control.is_keyboard_run_control_active())
 
     def test_read_only_profile_cannot_use_free_game_hotkeys(self):
         control = build_run_control()
@@ -1857,6 +1929,30 @@ class BackgroundLoopTests(unittest.TestCase):
         self.assertFalse(scanner._disconnect_stale_scanner_client(PROCESS_NAME))
         self.assertIs(scanner.client, client)
         self.assertTrue(scanner.is_ready_to_start)
+
+    def test_restart_access_error_cancels_transition_before_keyboard_fallback(self):
+        loader = Mock()
+        loader.request_restart_run.side_effect = gui_run_control.HookDllAccessError("unavailable")
+        provider = gui_run_control.HookRunControlProvider(loader)
+        scanner, control = build_pair(provider=provider)
+        scanner._coordinator.map_transition = transition = Mock()
+        scanner.scan_event.set()
+        scanner.is_running = True
+        control._native_hook_loader = loader
+        control._has_native_restart_access = lambda: True
+        control._show_integration_error = notify = Mock()
+        control.is_game_window_active = lambda _name: False
+        with patch.object(gui_run_control, "keyboard", FakeKeyboardModule()):
+            self.assertFalse(scanner.reroll_map())
+            transition.cancel.assert_called_once_with()
+            self.assertFalse(scanner.scan_event.is_set())
+            self.assertTrue(control.is_keyboard_run_control_active())
+            notify.assert_called_once_with(False, "unavailable")
+            scanner.scan_event.set()
+            with patch.object(control.run_control_provider, "restart_run") as keyboard:
+                self.assertFalse(scanner.reroll_map())
+                keyboard.assert_not_called()
+            loader.request_restart_run.assert_called_once_with()
 
     def test_reroll_map_returns_false_when_scan_is_paused(self) -> None:
         scanner, run_control = build_pair(

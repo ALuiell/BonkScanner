@@ -139,7 +139,9 @@ Ajustes, datos y actualizaciones
 -------------------------------
 Los atajos controlan el escaneo, el reinicio, la grabación y el diseño del juego. La grabación automática empieza cuando se detecta una partida. El inicio automático de la superposición se configura en su propia pestaña.
 
-Los atajos se cambian en la pestaña Atajos. Los atajos de ajustes del juego son gratuitos y funcionan también en segundo plano. Se activan por separado del reinicio en segundo plano. Por defecto, F11 alterna la omisión de las animaciones de cofres, F10 la selección automática al subir de nivel y F7 la opacidad de las partículas.
+Los atajos se cambian en la pestaña Atajos. Los atajos de ajustes del juego son gratuitos y solo funcionan cuando la ventana de MegaBonk está activa. Se activan por separado del reinicio en segundo plano. Por defecto, F11 alterna la omisión de las animaciones de cofres, F10 la selección automática al subir de nivel y F7 la opacidad de las partículas.
+
+Tras tu confirmación, BonkScanner carga el componente de integración en MegaBonk. Controla los atajos y el reinicio en segundo plano con pausa al encontrar una coincidencia. Si no está disponible, consulta los detalles del aviso. Para reiniciar con el teclado, la ventana del juego debe estar activa.
 
 Con Premium, activa el reinicio en segundo plano en la pestaña Reinicio. La búsqueda sigue tras pulsar Alt+Tab y pausa el juego al encontrar un mapa que cumple las condiciones.
 

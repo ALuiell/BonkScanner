@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from infra.hook_loader import (
+    HookDllAccessError,
     HookLoadError,
     HookProcessNotFoundError,
     HookProcessNotReadyError,
@@ -109,6 +110,16 @@ class RestartConnectionTests(unittest.TestCase):
         dll_path.write_bytes(b"test helper")
         self.loader = ConnectedLoader(dll_path)
         self.addCleanup(self.loader._clear_restart_connection)
+
+    def test_cached_restart_stops_if_component_disappears(self) -> None:
+        loader = self.loader
+        loader.request_restart_run()
+        requests = list(loader.requests)
+        loader.dll_path.unlink()
+        with self.assertRaises(HookDllAccessError):
+            loader.request_restart_run()
+        self.assertEqual(loader.requests, requests)
+        self.assertFalse(loader.dll_path.exists())
 
     def test_connected_restarts_skip_discovery_resolution_and_reopening(self) -> None:
         loader = self.loader

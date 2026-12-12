@@ -111,3 +111,52 @@ def test_declining_first_enable_leaves_settings_unsaved():
         assert SettingsDialog.save(dialog()) is False
         confirm.assert_called_once()
         save.assert_not_called()
+
+
+def test_confirmation_lists_only_the_selected_features():
+    for restart, keys in ((True, False), (False, True), (True, True)):
+        view = dialog(
+            native_hook_enabled_var=FakeCheckbox(restart),
+            native_hook_hotkeys_enabled_var=FakeCheckbox(keys),
+            master=SimpleNamespace(has_premium_feature=lambda _feature: True),
+        )
+        with (
+            patch.object(config, "NATIVE_HOOK_ENABLED", False),
+            patch.object(config, "NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED", False),
+            patch("ui.dialogs.l10n.tr", side_effect=lambda source: source),
+            patch("ui.dialogs.ask_app_confirmation", return_value=False) as confirm,
+            patch.object(config, "save_settings_with_game_reset") as save,
+        ):
+            assert SettingsDialog.save(view) is False
+            args = confirm.call_args.kwargs
+            assert args["title"] == "Enable Game Integration?"
+            assert ("Auto-Reroll" in args["note"]) == restart
+            assert ("Hotkeys" in args["note"]) == keys
+            assert "does not modify game files" in args["message"]
+            save.assert_not_called()
+
+
+def test_component_warning_shows_plain_details_and_distinguishes_update_failure():
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
+    from gui_app import MegabonkApp
+
+    app = QApplication.instance() or QApplication([])
+    texts = []
+    for stale in (True, False):
+        owner = SimpleNamespace(window=QWidget())
+        try:
+            MegabonkApp.show_game_integration_error(owner, stale, "file <missing>")
+            app.processEvents()
+            box, = owner.window.findChildren(QMessageBox)
+            assert box.textFormat() == Qt.PlainText
+            assert box.detailedText() == "file <missing>"
+            assert box.testAttribute(Qt.WA_ShowWithoutActivating)
+            assert box.informativeText()
+            texts.append(box.text())
+            box.accept()
+        finally:
+            owner.window.close()
+            owner.window.deleteLater()
+            app.processEvents()
+    assert texts[0] != texts[1]

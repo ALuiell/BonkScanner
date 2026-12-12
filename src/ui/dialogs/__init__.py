@@ -1433,7 +1433,7 @@ class SettingsDialog(QDialog):
         )
 
         self._general_layout = layout
-        restart_layout.addWidget(_settings_group_label(l10n.tr('Native game controls')))
+        restart_layout.addWidget(_settings_group_label(l10n.tr('Game Integration')))
         self.native_hook_enabled_var = l10n.localized(QCheckBox, l10n.tr('Enable background restart (Premium)'))
         self.native_hook_enabled_var.setChecked(config.NATIVE_HOOK_ENABLED)
         has_native_access = callable(getattr(self.master, "has_premium_feature", None)) and bool(self.master.has_premium_feature("native_hook"))
@@ -1446,7 +1446,7 @@ class SettingsDialog(QDialog):
         self.native_hook_hotkeys_enabled_var.setChecked(config.NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED)
         hotkeys_layout.addWidget(_settings_group_label(l10n.tr('Game setting hotkeys')))
         hotkeys_layout.addWidget(self.native_hook_hotkeys_enabled_var, 0, Qt.AlignLeft)
-        native_keys_note = l10n.localized(QLabel, l10n.tr('These shortcuts work globally while MegaBonk is running, even when another window is focused.'))
+        native_keys_note = l10n.localized(QLabel, l10n.tr('These shortcuts only work while the MegaBonk window is active.'))
         native_keys_note.setObjectName("dialogHint")
         native_keys_note.setWordWrap(True)
         hotkeys_layout.addWidget(native_keys_note)
@@ -2217,10 +2217,18 @@ class SettingsDialog(QDialog):
                 QMessageBox.warning(self, l10n.tr('Invalid hotkeys'), str(exc))
                 return False
         if enabling_restart or enabling_hotkeys:
-            if not ask_app_confirmation(self, title=l10n.tr('Enable native game controls?'),
-                    subtitle=l10n.tr('Game integration'),
-                    message=l10n.tr('BonkScanner will load its bundled native component into MegaBonk to operate the selected controls.'),
-                    confirm_text=l10n.tr('Enable'), note=l10n.tr('Only enable this if you want to use these controls.')):
+            features = []
+            if native_keys_enabled:
+                features.append(l10n.tr('Hotkeys only toggle the three selected game settings while MegaBonk is focused.'))
+            if native_enabled:
+                features.append(l10n.tr('Auto-Reroll can restart runs in the background and pause the game when a map matches.'))
+            if not ask_app_confirmation(
+                self,
+                title=l10n.tr('Enable Game Integration?'),
+                message=l10n.tr('BonkScanner will load its built-in component into MegaBonk for the features below. It does not modify game files.'),
+                note="\n".join(map(str, features)),
+                confirm_text=l10n.tr('Enable'),
+            ):
                 return False
         auto_start_recording = _read_bool(self.auto_start_recording_var)
         show_obs_reminder_on_start_scanner = _read_bool(

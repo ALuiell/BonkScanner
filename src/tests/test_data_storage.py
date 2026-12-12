@@ -150,6 +150,22 @@ class DataStorageTests(unittest.TestCase):
         self.assertTrue(cancelled.success)
         self.assertEqual(final.migration_status, "cancelled")
 
+    def test_component_folder_alone_does_not_block_legacy_profile_migration(self) -> None:
+        originals = self.write_legacy_profile()
+        component_dir = self.local / "game_integration"
+        component_dir.mkdir(parents=True)
+        marker = component_dir / "existing.txt"
+        marker.write_bytes(b"existing")
+        self.assertEqual(self.initialize().mode, "legacy")
+        with self.frozen():
+            self.assertTrue(data_storage.request_migration().success)
+        data_storage._reset_for_tests()
+        migrated = self.initialize()
+        self.assertEqual(migrated.migration_status, "success")
+        self.assertEqual(migrated.data_dir, self.local)
+        self.assertEqual((self.local / "config.json").read_bytes(), originals["config.json"])
+        self.assertEqual(marker.read_bytes(), b"existing")
+
     def test_migration_copies_verifies_and_keeps_originals(self) -> None:
         originals = self.write_legacy_profile()
         self.initialize()

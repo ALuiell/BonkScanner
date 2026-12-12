@@ -9,7 +9,7 @@ from dataclasses import replace
 
 from PySide6.QtCore import QByteArray, QRect, Qt, QTimer
 from PySide6.QtGui import QCloseEvent, QIcon
-from PySide6.QtWidgets import QApplication, QDialog
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from app import config
 from app.deferred_config import (
@@ -457,6 +457,22 @@ class MegabonkApp:
         self.apply_run_control_mode(detach_hooks=False)
         self.supporter_access.start()
         self.after(1500, self.deferred_update_check)
+
+    def show_game_integration_error(self, stale: bool, detail: str) -> None:
+        box = QMessageBox(self.window)
+        box.setAttribute(Qt.WA_DeleteOnClose)
+        box.setAttribute(Qt.WA_ShowWithoutActivating)
+        box.setIcon(QMessageBox.Warning)
+        box.setTextFormat(Qt.PlainText)
+        box.setWindowTitle(l10n.tr('Game Integration unavailable'))
+        if stale:
+            box.setText(l10n.tr('The game component could not be updated. Close MegaBonk and restart BonkScanner.'))
+        else:
+            box.setText(l10n.tr('The game component is missing or inaccessible. Check the file details and your security software’s protection history.'))
+        box.setInformativeText(l10n.tr('Game setting hotkeys and background restart are off for this session. Keyboard restart is available while MegaBonk is focused.'))
+        box.setDetailedText(detail)
+        box.setStandardButtons(QMessageBox.Ok)
+        box.show()
 
     def has_premium_feature(self, feature_code: str) -> bool:
         """Backward-compatible named gate under the all-Premium policy."""

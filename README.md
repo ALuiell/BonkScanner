@@ -53,6 +53,7 @@ or inspect it locally.
 <summary><strong>Why Windows or antivirus software may show a warning</strong></summary>
 
 BonkScanner uses global hotkeys, local process-memory reads, and a packaged `.exe`.
+Optional Game Integration loads a native component into the running game.
 Some antivirus products may treat those capabilities cautiously even when the app
 was downloaded from the official source.
 
@@ -203,7 +204,8 @@ Megabonk files on disk, install game mods, or send gameplay data anywhere.
 | Capability | What it means |
 | :--- | :--- |
 | **Memory reads** | Reads live values from the running Megabonk process for scanning, display, recording, overlays, and Twitch responses. |
-| **Run restart** | Sends the configured reset hotkey, similar to pressing the key yourself. |
+| **Run restart** | By default the scanner sends the configured reset key while MegaBonk is focused. |
+| **Game Integration** | Optional in-game component for three setting shortcuts and Premium background restart with pause on match. |
 | **OBS server** | Listens only on `127.0.0.1`, making it available to browser sources on the same PC. |
 | **Twitch authorization** | Connects only after manual authorization. Disconnecting removes the stored token and attempts to revoke it with Twitch. |
 | **Local data** | Stores settings in `config.json` and recordings in `stats_recordings\`. |
@@ -213,6 +215,25 @@ on some Windows configurations.
 
 [Report a problem](https://github.com/ALuiell/BonkScanner/issues) or
 [ask for help in Discord](https://discord.gg/dYkcrMCJWM).
+
+### Game Integration on Windows
+
+Both options are off by default. When you enable either option, BonkScanner
+asks for confirmation before loading its bundled component into MegaBonk.
+The component is designed for the operations below. It does not patch game
+files on disk or change drop rates, character stats or item balance.
+
+- **Settings → Hotkeys** is free. While MegaBonk is focused, F11 toggles
+  skipping chest animations, F10 toggles automatic upgrade selection and
+  F7 toggles particle opacity. You can reassign each shortcut.
+- **Settings → Restart** offers Premium background restart. Auto-Reroll can
+  continue after Alt+Tab and request a pause when a map matches. Check the
+  log for confirmation that the game actually paused.
+
+Turning off both options disconnects Game Integration. The component stays
+in memory until MegaBonk closes. If its file becomes unavailable, the scanner
+disables these features for the session. Review the warning and your security
+software's protection history. Keyboard restart still requires game focus.
 
 ## Linux
 

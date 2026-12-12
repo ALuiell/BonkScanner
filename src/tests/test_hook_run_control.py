@@ -46,7 +46,7 @@ class HookRunControlProviderTests(unittest.TestCase):
             FakeHookLoader(restart_error=HookLoadError("boom")),
         )
 
-        with self.assertRaisesRegex(RunControlError, "Native RestartRun request failed: boom"):
+        with self.assertRaisesRegex(RunControlError, "Game Integration restart failed: boom"):
             provider.restart_run()
 
     def test_hook_provider_delegates_pause_and_reports_failure(self) -> None:
@@ -56,7 +56,7 @@ class HookRunControlProviderTests(unittest.TestCase):
         self.assertEqual(loader.pause_calls, 1)
 
         failed = HookRunControlProvider(FakeHookLoader(pause_error=HookLoadError("blocked")))
-        with self.assertRaisesRegex(RunControlError, "Native pause request failed: blocked"):
+        with self.assertRaisesRegex(RunControlError, "Game Integration pause failed: blocked"):
             failed.pause_game()
 
 

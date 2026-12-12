@@ -47,8 +47,6 @@ class FakeNativeHookLoader(NativeHookLoader):
         pause_results: list[int] | None = None,
     ) -> None:
         self.process_name = "Megabonk.exe"
-        self._dll_path_override = None
-        self._base_path = None
         self.dll_path = dll_path
         self._injected_pids: set[int] = set()
         self._operation_lock = threading.RLock()
@@ -401,7 +399,7 @@ class NativeHookLoaderTests(unittest.TestCase):
         self.assertEqual(loader.injected, [])
         self.assertEqual(loader._injected_pids, set())
 
-    def test_inject_once_recovers_missing_default_cached_dll(self) -> None:
+    def test_missing_component_is_not_recreated_during_session(self) -> None:
         old_frozen = getattr(sys, "frozen", _MISSING)
         old_meipass = getattr(sys, "_MEIPASS", _MISSING)
         old_executable = sys.executable
@@ -420,11 +418,10 @@ class NativeHookLoaderTests(unittest.TestCase):
                 cached_dll.unlink()
                 loader = FakeNativeHookLoader(dll_path=cached_dll)
 
-                result = loader.inject_once()
-
-                self.assertEqual(result.dll_path, cached_dll)
-                self.assertTrue(cached_dll.exists())
-                self.assertEqual(cached_dll.read_bytes(), b"bundled hook")
+                with self.assertRaises(HookDllAccessError):
+                    loader.inject_once()
+                self.assertFalse(cached_dll.exists())
+                self.assertEqual(loader.injected, [])
             finally:
                 sys.executable = old_executable
                 restore_sys_attr("frozen", old_frozen)

@@ -215,15 +215,19 @@ the middle of a run does not announce a ring that was already in the inventory.
 
 Hotkeys
 -------
-Configure shortcuts in Settings → Hotkeys. Game setting hotkeys are free and work even when another window is active. Enable them separately from background restart. By default, F11 toggles skipping chest animations, F10 toggles automatic level-up, and F7 toggles particle opacity.
+Configure shortcuts in Settings → Hotkeys. Game setting hotkeys are free and work only while the MegaBonk window is active. Enable them separately from background restart. By default, F11 toggles skipping chest animations, F10 toggles automatic level-up, and F7 toggles particle opacity.
+
+Game Integration loads a component into MegaBonk with your confirmation. It controls the shortcuts and background restart with pause on match. If the component is unavailable, check the warning details. Keyboard restart requires game focus.
 
 `Settings → Hotkeys` includes:
 - `Scan Hotkey`
 - `Reset Hotkey`
 - `Record Hotkey`
 - `In-Game Overlay Edit Hotkey`
+
+Other settings
 - `Auto-start recording` - automatically starts player-stats recording when a live run is detected.
-- `Stop scanning when player moves`
+- `Stop scanning when player moves` appears under Restart.
 - `Show OBS reminder on Start Scanner`
 
 `Auto-start overlay` is configured in the `Game Overlay` tab, not in the

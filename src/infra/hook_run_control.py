@@ -36,11 +36,11 @@ class HookRunControlProvider:
     def restart_run(self) -> None:
         try:
             self.loader.request_restart_run(**self._target())
-        except HookLoadError as exc:
-            raise RunControlError(f"Native RestartRun request failed: {exc}") from exc
+        except (HookLoadError, OSError) as exc:
+            raise RunControlError(f"Game Integration restart failed: {exc}") from exc
 
     def pause_game(self) -> None:
         try:
             self.loader.request_pause(**self._target())
-        except HookLoadError as exc:
-            raise RunControlError(f"Native pause request failed: {exc}") from exc
+        except (HookLoadError, OSError) as exc:
+            raise RunControlError(f"Game Integration pause failed: {exc}") from exc

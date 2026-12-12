@@ -994,6 +994,8 @@ class Scanner:
             try:
                 provider.restart_run()
                 transition.restart_sent()
+                if self._run_control.is_hook_run_control_active():
+                    self._run_control.report_game_integration_ready(self._run_control.attached_game_process_id())
             except RunControlError as exc:
                 transition.cancel()
                 self._break_reroll_sequence()
@@ -1005,6 +1007,7 @@ class Scanner:
                     self.pause_reason = "manual"
                     self.scan_event.clear()
                     self._schedule(0, self.update_status_ui)
+                self._run_control.handle_integration_failure(exc)
                 return False
             except BaseException:
                 transition.cancel()
