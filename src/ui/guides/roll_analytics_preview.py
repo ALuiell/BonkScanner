@@ -11,7 +11,7 @@ from ui import i18n as l10n
 from ui.shared import resource_path
 
 from .guide_locale import bind, localization, message
-from .run_sample import game_clock, load_run_example
+from .run_sample import game_clock
 
 
 _STYLE = """
@@ -39,8 +39,7 @@ QTableWidget#GuideRollTable QHeaderView::section {
 _ROW_HEIGHT = 21
 
 
-def _recording_example():
-    example = load_run_example()
+def _recording_example(example):
     for snapshot in reversed(example.snapshots):
         dice = recorded_source_from_snapshot(snapshot, "dice")
         chaos = recorded_source_from_snapshot(snapshot, "chaos")
@@ -120,11 +119,11 @@ class _RollTable(QTableWidget):
 
 
 class _RollPreview(QFrame):
-    def __init__(self):
-        super().__init__()
+    def __init__(self, example, parent=None):
+        super().__init__(parent)
         self.setObjectName("rollAnalyticsGuidePreview")
         self.setStyleSheet(_STYLE)
-        self._character, self._clock, self._snapshots = _recording_example()
+        self._character, self._clock, self._snapshots = _recording_example(example)
         self._source = "dice"
         self._two_columns = True
         layout = QVBoxLayout(self)
@@ -238,5 +237,5 @@ class _RollPreview(QFrame):
             right.set_rows(rows[split:], expected, locale)
 
 
-def build_roll_analytics_preview() -> QFrame:
-    return _RollPreview()
+def build_roll_analytics_preview(example, parent=None) -> QFrame:
+    return _RollPreview(example, parent)

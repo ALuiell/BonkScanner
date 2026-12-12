@@ -412,6 +412,7 @@ class WeaponTrackerSettingsDialogTests(unittest.TestCase):
             self.assertIs(button.parentWidget(), premium_icon.parentWidget())
             self.assertIs(button.parentWidget(), summary.parentWidget())
             options_layout = button.parentWidget().layout()
+            self.assertEqual(options_layout.count(), 4)
             self.assertEqual(options_layout.indexOf(button), 0)
             self.assertEqual(options_layout.indexOf(premium_icon), 1)
             self.assertEqual(options_layout.indexOf(summary), 2)

@@ -7,10 +7,11 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QTimer, Qt
 from PySide6.QtGui import QColor, QPalette
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QDialog, QWidget
 
 from app import config
-from ui.shared import resource_path
+from ui.shared import _AppWindow, resource_path
+from ui.window_presentation import reveal_after_paint
 from ui.themes.registry import theme_catalog, valid_theme_id
 
 THEME_CONFIG_KEY = "DESKTOP_THEME_ID"
@@ -154,6 +155,10 @@ def _bind_theme_access(owner):
         owner._theme_access_binding = _ThemeAccessBinding(owner, access)
 
 
+_STYLE_EVENTS = frozenset((QEvent.Polish, QEvent.Show, QEvent.StyleChange))
+_REVEAL_WINDOWS = (QDialog, _AppWindow)
+
+
 class _ThemeController(QObject):
     """Adapt neutral local styles, including dialogs created after a switch."""
 
@@ -164,12 +169,12 @@ class _ThemeController(QObject):
         self._updating = False
         application.installEventFilter(self)
 
-    def _adapt_widget(self, widget: QWidget) -> None:
+    def _adapt_widget(self, widget: QWidget, *, same_preset=False) -> None:
         if widget.objectName() in ("TemplateName", "ScoreTierName"):
             return
         current = widget.styleSheet()
         previous = widget.property("_desktopThemeLastSheet")
-        if not current and previous is None:
+        if (not current and previous is None) or (same_preset and current == previous):
             return
         if current != previous:
             widget.setProperty("_desktopThemeOriginalSheet", current)
@@ -184,12 +189,18 @@ class _ThemeController(QObject):
             widget.setStyleSheet(desired)
 
     def eventFilter(self, watched, event):  # noqa: N802
-        if self.preset.get("neutral_color_map") and not self._updating and isinstance(watched, QWidget) and event.type() in (
-            QEvent.Polish, QEvent.Show, QEvent.StyleChange,
-        ):
+        adapt = self.preset.get("neutral_color_map") and not self._updating
+        if not adapt and not isinstance(watched, _REVEAL_WINDOWS):
+            return False
+        kind = event.type()
+        if kind not in _STYLE_EVENTS or not isinstance(watched, QWidget):
+            return False
+        if kind == QEvent.Show and isinstance(watched, _REVEAL_WINDOWS) and not event.spontaneous():
+            reveal_after_paint(watched)
+        if adapt:
             self._updating = True
             try:
-                self._adapt_widget(watched)
+                self._adapt_widget(watched, same_preset=True)
             finally:
                 self._updating = False
         return False

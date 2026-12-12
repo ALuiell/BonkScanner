@@ -375,6 +375,8 @@ class StagedLoadingPage(QWidget):
     """Paint a full-page loading overlay while a widget generator advances."""
 
     FIRST_STAGE_DELAY_MS = 16
+    STAGE_BUDGET_SECONDS = 0.004
+    MAX_STAGES_PER_TURN = 4
     failed = Signal(object)
     ready = Signal()
 
@@ -488,7 +490,17 @@ class StagedLoadingPage(QWidget):
             return
         self._advancing = True
         try:
-            has_more = self._consume_step()
+            deadline = time.perf_counter() + self.STAGE_BUDGET_SECONDS
+            has_more = True
+            for _ in range(self.MAX_STAGES_PER_TURN):
+                has_more = self._consume_step()
+                if (
+                    not has_more
+                    or not self.isVisible()
+                    or self.window().isMinimized()
+                    or time.perf_counter() >= deadline
+                ):
+                    break
         except Exception as exc:
             # Exceptions escaping a Qt timer slot are reported outside the
             # caller that initiated the tab switch and can leave later queued
@@ -498,7 +510,7 @@ class StagedLoadingPage(QWidget):
             return
         finally:
             self._advancing = False
-        if has_more:
+        if has_more and self.isVisible() and not self.window().isMinimized():
             # A zero timer can repeatedly outrun queued paint events while a
             # large page is being assembled. Give Qt a turn to paint the ring.
             self._timer.start(1)

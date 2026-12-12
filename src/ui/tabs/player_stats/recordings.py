@@ -358,6 +358,9 @@ class _RecordingTitleLabel(QLabel):
     def __init__(self, text: str) -> None:
         super().__init__(text)
         self.setTextFormat(Qt.PlainText)
+        # Shrink long names in the adaptive row, but keep the actions beside
+        # the text when there is more space than the name needs.
+        self.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
         l10n.display(self, 'setToolTip', text)
 
     def setText(self, text: str) -> None:
@@ -365,7 +368,8 @@ class _RecordingTitleLabel(QLabel):
         l10n.display(self, 'setToolTip', text)
 
     def minimumSizeHint(self) -> QSize:
-        return QSize(0, super().minimumSizeHint().height())
+        size = super().minimumSizeHint()
+        return QSize(min(80, size.width()), size.height())
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
@@ -2268,7 +2272,6 @@ class RecordingsTab:
         self._detail_loading_spinner = self._select_btn.spinner
         self._title_label = _RecordingTitleLabel("No recording selected")
         self._title_label.setObjectName("RecordingPlaqueTitle")
-        self._title_label.setMinimumWidth(80)
         title_row.addWidget(self._title_label, 1)
         # Same secondary action as Edit in Templates: a real shared icon and
         # explicit label, rather than a font glyph whose shape varies by OS.
@@ -2393,6 +2396,7 @@ class RecordingsTab:
         self._compare_hint_label = StableReadout('', 'A 99:59:59 → B 99:59:59', padding=4)
         self._compare_hint_label.setObjectName("RecordingScrubberCompareHint")
         self._compare_hint_label.setTextFormat(Qt.RichText)
+        self._compare_hint_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         row.addWidget(self._compare_hint_label)
         self._timeline_size_toggle = TimelineSizeToggle(self._timeline_size_mode)
         self._timeline_size_toggle.setObjectName("RecordingTimelineSizeToggle")

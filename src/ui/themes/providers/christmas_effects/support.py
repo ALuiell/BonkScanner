@@ -207,6 +207,7 @@ class ChristmasSupport(QObject):
         self._started = 0.0
         self.elapsed = 0.0
         self._anchor = None
+        self._layout_key = None
         self._layout_dirty = True
         self._ornament_moving = False
         self._rim_moving = False
@@ -240,6 +241,7 @@ class ChristmasSupport(QObject):
         self.total_seconds = self.ENTER + self.read_seconds + .45 + (self.THANKS_EXTRA if thank_you else 0)
         self._started = self.clock.visual_time
         self._layout_dirty = True
+        self._layout_key = None
         self._ornament_moving = False
         self._rim_moving = False
         self.running = True
@@ -338,7 +340,16 @@ class ChristmasSupport(QObject):
         x, target_y, width = self._anchor
         until_exit = self.total_seconds - self.EXIT
         if layout_changed:
-            self.crumble.reset()
+            # LayoutRequest also arrives as a consequence of capturing/showing
+            # the card. Only invalidate its snapshot when its inputs change.
+            key = (self._anchor, self.plaque.width(), self.plaque.height(),
+                   self.plaque.devicePixelRatioF(), self.plaque.title.text(),
+                   self.plaque.message.text(), self.plaque.action.text(),
+                   self.plaque.action.isHidden(), self.plaque.font().toString(),
+                   self.plaque.palette().cacheKey(), self.plaque.styleSheet())
+            if key != self._layout_key:
+                self.crumble.reset()
+                self._layout_key = key
             self.flying.place(x, target_y, width)
             self.plaque.prepare_rim()
         if elapsed < until_exit:

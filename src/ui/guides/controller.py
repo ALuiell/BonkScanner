@@ -20,11 +20,10 @@ def open_quick_guide(app, topic, *, owner=None, overlay_widgets) -> QuickGuide:
         current.activateWindow()
         return current
 
-    dialog = QuickGuide(owner, app=app, overlay_widgets=overlay_widgets)
+    dialog = QuickGuide(owner, app=app, overlay_widgets=overlay_widgets, topic=topic)
     dialog.setAttribute(Qt.WA_DeleteOnClose)
     if owner is not app.window:
         dialog.setWindowModality(Qt.WindowModal)
-    dialog.select(topic)
     dialog.action_requested.connect(partial(_route, app, dialog, owner))
     dialog.finished.connect(lambda: setattr(owner, "_quick_guide", None))
     owner._quick_guide = dialog

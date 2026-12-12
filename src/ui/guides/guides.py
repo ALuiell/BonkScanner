@@ -26,12 +26,6 @@ from ui import i18n as l10n
 from ui.dialogs.shell import DIALOG_REGULAR, dialog_body, expand_dialog_height
 from ui.shared import resource_path
 from .guide_locale import bind, message, ui
-from .live_preview import LiveStatsGuidePreview
-from .merchant_previews import build_merchant_preview
-from .overlay_previews import build_overlay_previews
-from .recording_preview import RecordingsGuidePreview
-from .roll_analytics_preview import build_roll_analytics_preview
-from .widget_previews import build_preview
 
 
 @dataclass(frozen=True)
@@ -156,8 +150,8 @@ def _label(text, role: str) -> QLabel:
     return label
 
 
-def _scroll(content: QWidget) -> QScrollArea:
-    scroll = QScrollArea()
+def _scroll(content: QWidget, parent: QWidget) -> QScrollArea:
+    scroll = QScrollArea(parent)
     scroll.setObjectName("GuideScroll")
     content.setObjectName("GuideScrollContent")
     scroll.setFrameShape(QFrame.NoFrame)
@@ -194,7 +188,7 @@ class _TopicButton(QPushButton):
 class QuickGuide(QDialog):
     action_requested = Signal(str)
 
-    def __init__(self, parent: QWidget, *, app, overlay_widgets):
+    def __init__(self, parent: QWidget, *, app, overlay_widgets, topic="welcome"):
         super().__init__(parent)
         self._app = app
         self._overlay_widgets = overlay_widgets
@@ -227,7 +221,7 @@ class QuickGuide(QDialog):
             shortcut = QShortcut(QKeySequence(key), self)
             shortcut.setContext(Qt.WidgetWithChildrenShortcut)
             shortcut.activated.connect(lambda step=offset: self._step(step))
-        self.select("welcome")
+        self.select(topic)
         l10n.RefreshBinding(self, self._update_footer)
 
     @property
@@ -243,6 +237,8 @@ class QuickGuide(QDialog):
     def _build_rail(self) -> QScrollArea:
         navigation = QWidget()
         items = QVBoxLayout(navigation)
+        rail = _scroll(navigation, self)
+        rail.setObjectName("GuideRail")
         items.setSpacing(10)
         items.setContentsMargins(0, 0, 0, 0)
         sections = (
@@ -250,7 +246,7 @@ class QuickGuide(QDialog):
             ("premium", "Premium", PREMIUM),
         )
         for section, heading, topics in sections:
-            card = QFrame()
+            card = QFrame(navigation)
             card.setObjectName("GuideSection")
             card.setProperty("section", section)
             card_layout = QVBoxLayout(card)
@@ -273,8 +269,6 @@ class QuickGuide(QDialog):
                 card_layout.addWidget(button)
             items.addWidget(card)
         items.addStretch(1)
-        rail = _scroll(navigation)
-        rail.setObjectName("GuideRail")
         rail.viewport().setAutoFillBackground(False)
         rail.setFixedWidth(220)
         return rail
@@ -318,7 +312,10 @@ class QuickGuide(QDialog):
         inner = QWidget()
         inner_layout = QVBoxLayout(inner)
         inner_layout.setContentsMargins(0, 0, 0, 0)
-        card = QFrame()
+        # Attach the empty hierarchy first so reparenting doesn't repeatedly
+        # apply the dialog stylesheet to an entire finished preview.
+        page = _scroll(inner, self._stack)
+        card = QFrame(inner)
         card.setObjectName("GuideCard")
         layout = QVBoxLayout(card)
         layout.setContentsMargins(20, 17, 20, 15)
@@ -335,20 +332,18 @@ class QuickGuide(QDialog):
             preview = self._welcome_choices()
         elif topic.key == "premium":
             preview = self._premium_overview()
-        elif topic.key == "live":
-            preview = LiveStatsGuidePreview()
-        elif topic.key == "recordings":
-            preview = RecordingsGuidePreview()
+        elif topic.key in ("live", "recordings", "roll"):
+            from .run_sample import RunPreview
+            preview = RunPreview(topic.key, card)
         elif topic.key in ("obs", "game_overlay"):
+            from .overlay_previews import build_overlay_previews
             preview = build_overlay_previews(topic.key, self._overlay_widgets)
-        elif topic.key == "shady":
-            snapshot = self._app.coordinator.merchant_analytics.snapshot()
+        elif topic.key in ("shady", "stock"):
+            from .merchant_previews import build_merchant_preview
+            snapshot = self._app.coordinator.merchant_analytics.snapshot() if topic.key == "shady" else None
             preview = build_merchant_preview(topic.key, self._overlay_widgets, snapshot=snapshot)
-        elif topic.key == "stock":
-            preview = build_merchant_preview(topic.key, self._overlay_widgets)
-        elif topic.key == "roll":
-            preview = build_roll_analytics_preview()
         else:
+            from .widget_previews import build_preview
             preview = build_preview(topic.key)
         preview.setObjectName(preview.objectName() or "GuideExample")
         if topic.key == "welcome":
@@ -365,7 +360,7 @@ class QuickGuide(QDialog):
         if topic.key not in ("obs", "game_overlay") and topic.text("footnote"):
             layout.addWidget(_label(lambda: topic.text("footnote"), "GuideFootnote"))
         inner_layout.addWidget(card, alignment=Qt.AlignTop if topic.key == "premium" else Qt.Alignment())
-        return _scroll(inner)
+        return page
 
     def _welcome_choices(self) -> QWidget:
         area = QWidget()

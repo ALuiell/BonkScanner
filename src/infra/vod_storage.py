@@ -3,6 +3,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from functools import lru_cache, partial
 import hashlib
 import json
 from math import isfinite
@@ -934,6 +935,15 @@ def clear_vod_metadata_cache() -> None:
     _VOD_METADATA_CACHE.clear()
 
 
+def snapshot_decoder(pool: dict[str, str]):
+    """Share strings and repeated immutable stat rows within one recording."""
+    return partial(
+        _record_to_snapshot, pool=pool,
+        chaos_stat=lru_cache(maxsize=128)(_chaos_stat),
+        passive_effect=lru_cache(maxsize=128)(_passive_effect),
+    )
+
+
 def load_vod(
     path: Path,
     *,
@@ -948,6 +958,7 @@ def load_vod(
     # strings it shares are then held by the snapshots that use them, not by it.
     # See `_record_to_snapshot`, which is where the sharing happens.
     pool: dict[str, str] = {}
+    decode_snapshot = snapshot_decoder(pool)
 
     version = 1
     for record in _iter_records(path, cancelled=cancelled, progress=progress):
@@ -958,7 +969,7 @@ def load_vod(
         elif record_type == "summary":
             summary_record = _normalize_vod_record(record, version)
         elif record_type == "snapshot":
-            snapshots.append(_record_to_snapshot(_normalize_vod_record(record, version), pool))
+            snapshots.append(decode_snapshot(_normalize_vod_record(record, version)))
         elif record_type == "powerup_sample" and version >= 12:
             # The run id repeats at every effect tick. Share its text within
             # this load, just as snapshot item/stat names already do below.
@@ -1455,7 +1466,10 @@ def _shared_name(value: Any, share) -> str:
     return str(value)
 
 
-def _record_to_snapshot(record: dict[str, Any], pool: dict[str, str] | None = None) -> VodSnapshot:
+def _record_to_snapshot(
+    record: dict[str, Any], pool: dict[str, str] | None = None, *,
+    chaos_stat=None, passive_effect=None,
+) -> VodSnapshot:
     """One snapshot record as a `VodSnapshot`, sharing strings through `pool`.
 
     A recording is one JSON object per line, so the decoder runs once per line
@@ -1494,10 +1508,10 @@ def _record_to_snapshot(record: dict[str, Any], pool: dict[str, str] | None = No
             record.get("effective_weapon_stats"), len(record.get("weapons") or ())
         ),
         tomes=tuple(_record_to_tome(tome, share) for tome in record.get("tomes") or ()),
-        chaos_tome=_record_to_chaos_tome(record.get("chaos_tome")),
+        chaos_tome=_record_to_chaos_tome(record.get("chaos_tome"), chaos_stat),
         shrines=_record_to_charge_shrines(record.get("shrines"), share),
         character_passive=_record_to_character_passive(
-            record.get("character_passive"), share
+            record.get("character_passive"), share, passive_effect
         ),
         banishes=tuple(_shared_name(item, share) for item in record.get("banishes") or ()),
         damage_sources=tuple(_record_to_damage_source(item, share) for item in record.get("damage_sources") or ()),
@@ -1760,25 +1774,33 @@ def _record_to_tome(record: Any, share=None) -> TomeSnapshot:
     )
 
 
-def _record_to_chaos_tome(record: Any) -> ChaosTomeSnapshot | None:
+def _chaos_stat(stat_id, label, value, format_name, rolls) -> ChaosTomeStatSnapshot:
+    try:
+        value_format = PlayerStatFormat(format_name)
+    except ValueError:
+        value_format = PlayerStatFormat.FLAT
+    return ChaosTomeStatSnapshot(
+        stat_id=stat_id, label=label, value=value, value_format=value_format, rolls=rolls,
+    )
+
+
+def _record_to_chaos_tome(record: Any, cached_stat=None) -> ChaosTomeSnapshot | None:
     if not isinstance(record, dict):
         return None
     stats = []
     for raw_stat in record.get("stats") or ():
         if not isinstance(raw_stat, dict):
             continue
-        value_format_name = str(raw_stat.get("value_format") or PlayerStatFormat.FLAT.value)
-        try:
-            value_format = PlayerStatFormat(value_format_name)
-        except ValueError:
-            value_format = PlayerStatFormat.FLAT
+        value = _coerce_optional_float(raw_stat.get("value"))
+        # Dict keys equate -0.0 and +0.0, but display formatting can differ.
+        make_stat = cached_stat if cached_stat and value != 0.0 else _chaos_stat
         stats.append(
-            ChaosTomeStatSnapshot(
-                stat_id=_coerce_int(raw_stat.get("stat_id"), default=-1),
-                label=str(raw_stat.get("label") or f"Stat {raw_stat.get('stat_id', '?')}"),
-                value=_coerce_optional_float(raw_stat.get("value")),
-                value_format=value_format,
-                rolls=max(_coerce_int(raw_stat.get("rolls"), default=0), 0),
+            make_stat(
+                _coerce_int(raw_stat.get("stat_id"), default=-1),
+                str(raw_stat.get("label") or f"Stat {raw_stat.get('stat_id', '?')}"),
+                value,
+                str(raw_stat.get("value_format") or PlayerStatFormat.FLAT.value),
+                max(_coerce_int(raw_stat.get("rolls"), default=0), 0),
             )
         )
     return ChaosTomeSnapshot(
@@ -1856,7 +1878,24 @@ def _record_to_charge_shrines(record: Any, share=None) -> ChargeShrineSnapshot |
     )
 
 
-def _record_to_character_passive(record: Any, share=None) -> CharacterPassiveSnapshot | None:
+def _passive_effect(
+    key, label, value, format_name, kind_name, stat_id, count,
+) -> CharacterPassiveEffectSnapshot:
+    try:
+        value_format = PlayerStatFormat(format_name)
+    except ValueError:
+        value_format = PlayerStatFormat.FLAT
+    try:
+        kind = CharacterPassiveEffectKind(kind_name)
+    except ValueError:
+        kind = CharacterPassiveEffectKind.COUNTER
+    return CharacterPassiveEffectSnapshot(
+        key=key, label=label, value=value, value_format=value_format,
+        kind=kind, stat_id=stat_id, count=count,
+    )
+
+
+def _record_to_character_passive(record: Any, share=None, cached_effect=None) -> CharacterPassiveSnapshot | None:
     if not isinstance(record, dict):
         return None
     share = share or (lambda value, _default: value)
@@ -1871,32 +1910,17 @@ def _record_to_character_passive(record: Any, share=None) -> CharacterPassiveSna
     for raw_effect in record.get("effects") or ():
         if not isinstance(raw_effect, dict):
             continue
-        try:
-            value_format = PlayerStatFormat(
-                str(raw_effect.get("value_format") or PlayerStatFormat.FLAT.value)
-            )
-        except ValueError:
-            value_format = PlayerStatFormat.FLAT
-        try:
-            kind = CharacterPassiveEffectKind(
-                str(
-                    raw_effect.get("kind")
-                    or CharacterPassiveEffectKind.PERMANENT_LEVEL.value
-                )
-            )
-        except ValueError:
-            kind = CharacterPassiveEffectKind.COUNTER
+        value = _coerce_optional_float(raw_effect.get("value"))
+        make_effect = cached_effect if cached_effect and value != 0.0 else _passive_effect
         effects.append(
-            CharacterPassiveEffectSnapshot(
-                key=_shared_name(raw_effect.get("key") or "effect", share),
-                label=_shared_name(
-                    raw_effect.get("label") or "Passive bonus", share
-                ),
-                value=_coerce_optional_float(raw_effect.get("value")),
-                value_format=value_format,
-                kind=kind,
-                stat_id=_coerce_optional_int(raw_effect.get("stat_id")),
-                count=_coerce_optional_int(raw_effect.get("count")),
+            make_effect(
+                _shared_name(raw_effect.get("key") or "effect", share),
+                _shared_name(raw_effect.get("label") or "Passive bonus", share),
+                value,
+                str(raw_effect.get("value_format") or PlayerStatFormat.FLAT.value),
+                str(raw_effect.get("kind") or CharacterPassiveEffectKind.PERMANENT_LEVEL.value),
+                _coerce_optional_int(raw_effect.get("stat_id")),
+                _coerce_optional_int(raw_effect.get("count")),
             )
         )
 

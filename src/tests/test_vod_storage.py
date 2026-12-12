@@ -1030,6 +1030,35 @@ class VodStorageTests(unittest.TestCase):
             self.assertEqual(status, "deleted_empty")
             self.assertFalse(path.exists())
 
+    def test_repeated_frozen_stats_are_shared_only_within_one_load(self) -> None:
+        stat = dict(stat_id=1, label="HP", value=1.25, rolls=2)
+        effect = dict(key="stat:1", label="HP", stat_id=1, value=1.25, count=2)
+        records = [
+            dict(type="snapshot", elapsed_seconds=i,
+                 chaos_tome=dict(stats=[dict(stat, **changes)]),
+                 character_passive=dict(effects=[dict(effect, **changes)]))
+            for i, changes in enumerate((
+                {}, {}, dict(rolls=3, count=3), dict(value=2.5), dict(label="Speed"),
+                dict(stat_id=2), dict(kind="permanent_roll"), dict(value_format="percent"),
+                dict(key="stat:2"), dict(kind="invalid", value_format="invalid", value=[]),
+                dict(value=0.0), dict(value=-0.0),
+            ))
+        ]
+        header = dict(type="metadata", version=vod_storage.VOD_FORMAT_VERSION,
+                      name="Stats", created_at="2026-10-01T00:00:00", snapshot_interval_seconds=1)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "stats.jsonl"
+            path.write_text("".join(json.dumps(row) + "\n" for row in [header, *records]), encoding="utf-8")
+            snapshots = load_vod(path).snapshots
+            other = load_vod(path).snapshots[0]
+
+        self.assertEqual(tuple(snapshots), tuple(vod_storage._record_to_snapshot(row) for row in records))
+        for read in (lambda s: s.chaos_tome.stats[0], lambda s: s.character_passive.effects[0]):
+            self.assertIs(read(snapshots[0]), read(snapshots[1]))
+            self.assertIsNot(read(snapshots[0]), read(other))
+            self.assertEqual(str(read(snapshots[-2]).value), "0.0")
+            self.assertEqual(str(read(snapshots[-1]).value), "-0.0")
+
     def test_repeated_strings_are_one_object_across_a_loaded_recording(self) -> None:
         """The load's string pool, asserted by identity because that is the point.
 

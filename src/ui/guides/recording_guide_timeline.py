@@ -5,12 +5,10 @@ from PySide6.QtCore import QEvent, QLocale, Qt, Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QToolTip, QVBoxLayout, QWidget
 
-from app.guide_examples import RunExample
+from app.guide_examples import GUIDE_SERIES, RunExample
 from core.localization_context import using_translator
 from core.powerup_history import POWERUPS
 from projections import scrubber as scrubber_model
-from projections.powerup_history import PowerupProjection
-from projections.timeline_axis import build_axis_projection
 from ui import i18n as l10n
 from ui.shared import resource_path
 from ui.tabs.player_stats.recording_scrubber import RecordingScrubber
@@ -151,7 +149,7 @@ class RecordingGuideTimeline(QFrame):
         self.setStyleSheet(_STYLE)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self._snapshots = example.snapshots
-        self._powerups = PowerupProjection(example.vod.powerup_history)
+        self._powerups = example.powerup_projection
         self._example = example
 
         layout = QVBoxLayout(self)
@@ -187,11 +185,9 @@ class RecordingGuideTimeline(QFrame):
         self._scrubber = RecordingScrubber()
         self._scrubber.setObjectName("GuideTimelinePlot")
         self._scrubber.setFixedHeight(150)
-        self._keys = ("Difficulty", scrubber_model.KILLS_SERIES, "XP Gain")
-        self._scrubber.set_model(
-            scrubber_model.build_model(self._snapshots, series_keys=self._keys),
-            projection=build_axis_projection(self._snapshots),
-        )
+        self._keys = GUIDE_SERIES
+        model, axis = example.timeline
+        self._scrubber.set_model(model, projection=axis)
         self._scrubber.set_powerups(self._powerups)
         self._scrubber.set_index(min(300, max(0, len(self._snapshots) - 1)))
         layout.addWidget(self._scrubber)

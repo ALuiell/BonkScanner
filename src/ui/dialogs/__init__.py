@@ -1022,33 +1022,38 @@ class HelpDialog(QDialog):
     def __init__(self, parent):
         super().__init__(parent)
         l10n.display(self, 'setWindowTitle', l10n.tr('BonkScanner Help'))
-        self.setModal(True)
 
         layout = dialog_body(self, title=l10n.tr('Quick Help'), subtitle=l10n.tr('Practical notes on the main features, common workflows and the behaviour that is not obvious.'), width=DIALOG_WIDE, height=DIALOG_TALL)
 
         tabs = QTabWidget()
         filenames = {"en": "eng", "uk": "ukr", "ru": "ru", "fr": "fr", "es": "es", "de": "de", "pt": "pt"}
+        self._help_tabs = tabs
+        self._help_sources = []
         for code, caption in SUPPORTED_LANGUAGES.items():
             path = f"media/help/help_{filenames[code]}.txt"
             fallback = l10n.tr("Help file could not be loaded: {path}", path=path)
-            tabs.addTab(self._build_language_tab(path, str(fallback)), caption)
+            self._help_sources.append((path, fallback))
+            tabs.addTab(QWidget(), caption)
         tabs.setCurrentIndex(list(SUPPORTED_LANGUAGES).index(localization().translator.language))
+        tabs.currentChanged.connect(self._load_language_tab)
+        self._load_language_tab(tabs.currentIndex())
         layout.addWidget(tabs, 1)
 
         close_btn = l10n.localized(QPushButton, l10n.tr('Close'))
         close_btn.clicked.connect(self.accept)
         dialog_footer(self, secondary=close_btn)
 
-    def _build_language_tab(self, relative_path: str, fallback_text: str) -> QWidget:
-        tab = QWidget()
+    def _load_language_tab(self, index: int) -> None:
+        tab = self._help_tabs.widget(index)
+        if tab is None or tab.layout() is not None:
+            return
+        path, fallback = self._help_sources[index]
         layout = QVBoxLayout(tab)
         layout.setContentsMargins(0, 0, 0, 0)
-
-        content = QTextEdit()
+        content = QTextEdit(tab)
         content.setReadOnly(True)
-        l10n.display(content, 'setHtml', self._render_help_html(self._load_help_text(relative_path, fallback_text)))
+        l10n.display(content, 'setHtml', self._render_help_html(self._load_help_text(path, str(fallback))))
         layout.addWidget(content)
-        return tab
 
     @staticmethod
     def _load_help_text(relative_path: str, fallback_text: str) -> str:
@@ -1453,9 +1458,6 @@ class SettingsDialog(QDialog):
         self.advanced_reset_timing.body_layout.addWidget(self.reset_minimum_label)
         self.reset_timing_hint = dialog_info_card(l10n.tr("Reset key hold includes the game's reset time plus extra hold time.<br><b>Recommended:</b> 0.01 s in the game + 0.05 s extra = 0.06 s key hold."))
         self.reset_timing_hint.setParent(restart_content)
-        restart_guide = guide_button("restart")
-        restart_guide.clicked.connect(lambda: self.master.open_quick_guide("restart", owner=self))
-        self.reset_timing_hint.layout().addWidget(restart_guide, 0, Qt.AlignLeft)
         self.reset_timing_limits_label.setParent(self)
         self.reset_timing_limits_label.hide()
         restart_layout.addWidget(self.advanced_reset_timing)
