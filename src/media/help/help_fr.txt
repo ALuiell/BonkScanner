@@ -141,7 +141,7 @@ Les raccourcis contrôlent l’analyse, le redémarrage, l’enregistrement et l
 
 Configurez les raccourcis dans l’onglet Raccourcis. Les raccourcis des paramètres du jeu sont gratuits et fonctionnent uniquement lorsque la fenêtre de MegaBonk est active. Activez-les indépendamment du redémarrage en arrière-plan. Par défaut, F11 active ou désactive le saut des animations de coffre, F10 la sélection automatique à la montée de niveau et F7 l’opacité des particules.
 
-Après confirmation, BonkScanner charge le composant d’intégration dans MegaBonk. Il gère les raccourcis et le redémarrage en arrière-plan avec pause en cas de correspondance. Si le composant est indisponible, consultez les détails de l’avertissement. Le redémarrage au clavier nécessite que le jeu soit actif.
+Après confirmation, BonkScanner charge le composant d’intégration dans MegaBonk. Une fois activé, il se connecte automatiquement au lancement de MegaBonk. Il gère les raccourcis et le redémarrage en arrière-plan avec pause en cas de correspondance. S’il est indisponible, consultez les détails de l’avertissement et la décision de votre logiciel de sécurité. Si vous faites confiance au composant et l’autorisez, restaurez-le depuis Raccourcis clavier ou Redémarrage, confirmez l’action, puis redémarrez BonkScanner. Les profils existants restent à leur emplacement tant que vous ne les déplacez pas. Le redémarrage au clavier nécessite que le jeu soit actif.
 
 Avec Premium, activez le redémarrage en arrière-plan dans l’onglet Redémarrage. La recherche continue après Alt+Tab et met le jeu en pause sur une carte correspondante.
 

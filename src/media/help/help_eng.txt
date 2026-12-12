@@ -217,7 +217,7 @@ Hotkeys
 -------
 Configure shortcuts in Settings → Hotkeys. Game setting hotkeys are free and work only while the MegaBonk window is active. Enable them separately from background restart. By default, F11 toggles skipping chest animations, F10 toggles automatic level-up, and F7 toggles particle opacity.
 
-Game Integration loads a component into MegaBonk with your confirmation. It controls the shortcuts and background restart with pause on match. If the component is unavailable, check the warning details. Keyboard restart requires game focus.
+Game Integration loads a component into MegaBonk with your confirmation. Once enabled, it connects automatically when MegaBonk starts. It controls the shortcuts and background restart with pause on match. If the component is unavailable, check the warning details and your security software's decision. If you trust and allow the component, restore it from Hotkeys or Restart, confirm the action, then restart BonkScanner. Existing profiles stay in their current location until you move them. Keyboard restart requires game focus.
 
 `Settings → Hotkeys` includes:
 - `Scan Hotkey`

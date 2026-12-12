@@ -10,7 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import src  # noqa: F401
 from PySide6.QtCore import QCoreApplication, QEvent, Qt
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QLabel, QWidget
 from shiboken6 import isValid
 
 from ui.dialogs import HelpDialog
@@ -45,6 +45,30 @@ def test_help_loads_each_language_only_when_selected():
         tabs.setCurrentIndex(initial)
         assert load.call_count == tabs.count()
         dialog.close()
+    assert app is not None
+
+
+def test_integration_guide_uses_saved_keys_and_routes_to_both_settings_pages():
+    from app import config
+
+    app = QApplication.instance() or QApplication([])
+    owner = QWidget()
+    with patch.multiple(config, HOTKEY="f8", TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY="ctrl+f12"):
+        guide = QuickGuide(owner, app=SimpleNamespace(), overlay_widgets=None, topic="game_hotkeys")
+        actions = []
+        guide.action_requested.connect(actions.append)
+        assert "CTRL+F12" in {label.text() for label in guide.findChildren(QLabel)}
+        guide.primary.click()
+        guide.select("restart")
+        guide.secondary.click()
+        assert guide.topic == "background"
+        labels = {label.text() for label in guide._pages["background"].findChildren(QLabel)}
+        assert {"F8", "Alt+Tab"} <= labels
+        guide.primary.click()
+        assert actions == ["settings:hotkeys", "settings:restart"]
+        guide.secondary.click()
+        assert guide.topic == "access"
+        guide.close()
     assert app is not None
 
 

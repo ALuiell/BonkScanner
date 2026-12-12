@@ -817,6 +817,13 @@ def get_local_appdata_dir() -> str | None:
     return local_appdata or None
 
 
+def restore_game_integration_component() -> None:
+    """Restore the component from this installation after user confirmation."""
+    from infra.hook_loader import NativeHookLoader
+
+    NativeHookLoader.restore_component(base_path=paths.source_path())
+
+
 def get_legacy_native_hook_root() -> str | None:
     local_appdata = get_local_appdata_dir()
     if not local_appdata:

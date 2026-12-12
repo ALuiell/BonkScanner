@@ -1448,6 +1448,9 @@ class SettingsDialog(QDialog):
         native_restart_row = QHBoxLayout()
         native_restart_row.addWidget(self.native_hook_enabled_var)
         native_restart_row.addWidget(self.restart_premium_badge)
+        background_guide = guide_button("background")
+        background_guide.clicked.connect(lambda: self.master.open_quick_guide("background", owner=self))
+        native_restart_row.addWidget(background_guide)
         native_restart_row.addStretch(1)
         restart_layout.addLayout(native_restart_row)
         self.restart_access_notice = l10n.localized(
@@ -1459,7 +1462,13 @@ class SettingsDialog(QDialog):
         self.native_hook_hotkeys_enabled_var = l10n.localized(QCheckBox, l10n.tr('Enable game setting hotkeys'))
         self.native_hook_hotkeys_enabled_var.setChecked(config.NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED)
         hotkeys_layout.addWidget(_settings_group_label(l10n.tr('Game setting hotkeys')))
-        hotkeys_layout.addWidget(self.native_hook_hotkeys_enabled_var, 0, Qt.AlignLeft)
+        game_hotkeys_row = QHBoxLayout()
+        game_hotkeys_row.addWidget(self.native_hook_hotkeys_enabled_var)
+        hotkeys_guide = guide_button("game_hotkeys")
+        hotkeys_guide.clicked.connect(lambda: self.master.open_quick_guide("game_hotkeys", owner=self))
+        game_hotkeys_row.addWidget(hotkeys_guide)
+        game_hotkeys_row.addStretch(1)
+        hotkeys_layout.addLayout(game_hotkeys_row)
         self.integration_notices = []
         self.integration_recovery_buttons = []
         self.integration_stale_notices = []
@@ -1804,9 +1813,7 @@ class SettingsDialog(QDialog):
             self._refresh_integration_recovery()
             return
         try:
-            from infra import paths
-            from infra.hook_loader import NativeHookLoader
-            NativeHookLoader.restore_component(base_path=paths.source_path())
+            config.restore_game_integration_component()
         except Exception as exc:
             QMessageBox.warning(self, l10n.tr('Restoration failed'),
                                 str(l10n.tr('The component could not be restored. Check your security software and try again.'))

@@ -54,6 +54,10 @@ class Topic:
 
     def action_caption(self, *, secondary: bool = False) -> str:
         route = self.secondary if secondary else self.action
+        if route == "background":
+            return message("topic.background.menu")
+        if self.key == "background" and secondary:
+            return message("topic.minimap.action")
         if route == "obs:editor":
             return ui("Open layout editor")
         if route and route.startswith(("tab:", "settings:")):
@@ -65,7 +69,8 @@ class Topic:
 
 TOUR = (
     Topic("welcome", ("BonkScanner",), "restart"),
-    Topic("restart", ("Settings", "Restart"), "settings:restart"),
+    Topic("restart", ("Settings", "Restart"), "settings:restart", "background"),
+    Topic("game_hotkeys", ("Settings", "Hotkeys"), "settings:hotkeys"),
     Topic("live", ("Live Stats",), "tab:Live"),
     Topic("recordings", ("Recordings",), "tab:Recordings"),
     Topic("obs", ("OBS",), "obs:editor"),
@@ -73,6 +78,7 @@ TOUR = (
 )
 
 PREMIUM_FEATURES = (
+    Topic("background", ("Settings", "Restart"), "settings:restart", "access"),
     Topic("minimap", ("Game Overlay", "Map markers"), "access"),
     Topic("stock", ("Game Overlay", "Map markers"), "access"),
     Topic("shady", ("Session", "Shady Analytics"), "access", "history:shady"),
@@ -349,7 +355,7 @@ class QuickGuide(QDialog):
         if topic.key == "welcome":
             preview.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
             layout.addWidget(preview, 1)
-        elif topic.key == "premium":
+        elif topic.key in ("premium", "game_hotkeys", "background"):
             layout.addWidget(preview)
         elif topic.key == "shady":
             layout.addWidget(preview, 1)
@@ -359,7 +365,8 @@ class QuickGuide(QDialog):
             layout.addWidget(preview, 1)
         if topic.key not in ("obs", "game_overlay") and topic.text("footnote"):
             layout.addWidget(_label(lambda: topic.text("footnote"), "GuideFootnote"))
-        inner_layout.addWidget(card, alignment=Qt.AlignTop if topic.key == "premium" else Qt.Alignment())
+        compact = topic.key in ("premium", "game_hotkeys", "background")
+        inner_layout.addWidget(card, alignment=Qt.AlignTop if compact else Qt.Alignment())
         return page
 
     def _welcome_choices(self) -> QWidget:

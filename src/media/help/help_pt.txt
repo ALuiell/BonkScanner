@@ -141,7 +141,7 @@ Os atalhos controlam o escaneamento, o reinício, a gravação e a edição da s
 
 Os atalhos podem ser alterados na aba Atalhos. Os atalhos das configurações do jogo são gratuitos e só funcionam quando a janela do MegaBonk está ativa. Você pode ativá-los separadamente do reinício em segundo plano. Por padrão, F11 alterna o pulo das animações de baús, F10 a seleção automática ao subir de nível e F7 a opacidade das partículas.
 
-Após a confirmação, o BonkScanner carrega o componente de integração no MegaBonk. Ele controla os atalhos e o reinício em segundo plano com pausa ao encontrar um mapa compatível. Se estiver indisponível, confira os detalhes do aviso. O reinício pelo teclado exige que a janela do jogo esteja ativa.
+Após a confirmação, o BonkScanner carrega o componente de integração no MegaBonk. Depois de ativado, ele se conecta automaticamente quando o MegaBonk inicia. Ele controla os atalhos e o reinício em segundo plano com pausa ao encontrar um mapa compatível. Se estiver indisponível, confira os detalhes do aviso e a decisão do seu software de segurança. Se confiar no componente e permiti-lo, restaure-o em Atalhos de teclado ou Reinício, confirme a ação e reinicie o BonkScanner. Os perfis existentes permanecem no local atual até que você os mova. O reinício pelo teclado exige que a janela do jogo esteja ativa.
 
 Com Premium, ative o reinício em segundo plano na aba Reinício. A busca continua depois de Alt+Tab e pausa a partida ao encontrar um mapa que atende aos filtros.
 

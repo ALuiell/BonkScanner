@@ -141,7 +141,7 @@ Los atajos controlan el escaneo, el reinicio, la grabación y el diseño del jue
 
 Los atajos se cambian en la pestaña Atajos. Los atajos de ajustes del juego son gratuitos y solo funcionan cuando la ventana de MegaBonk está activa. Se activan por separado del reinicio en segundo plano. Por defecto, F11 alterna la omisión de las animaciones de cofres, F10 la selección automática al subir de nivel y F7 la opacidad de las partículas.
 
-Tras tu confirmación, BonkScanner carga el componente de integración en MegaBonk. Controla los atajos y el reinicio en segundo plano con pausa al encontrar una coincidencia. Si no está disponible, consulta los detalles del aviso. Para reiniciar con el teclado, la ventana del juego debe estar activa.
+Tras tu confirmación, BonkScanner carga el componente de integración en MegaBonk. Una vez activado, se conecta automáticamente al iniciar MegaBonk. Controla los atajos y el reinicio en segundo plano con pausa al encontrar una coincidencia. Si no está disponible, consulta los detalles del aviso y la decisión de tu software de seguridad. Si confías en el componente y lo autorizas, restáuralo desde Atajos de teclado o Reinicio, confirma la acción y reinicia BonkScanner. Los perfiles existentes permanecen en su ubicación hasta que los muevas. Para reiniciar con el teclado, la ventana del juego debe estar activa.
 
 Con Premium, activa el reinicio en segundo plano en la pestaña Reinicio. La búsqueda sigue tras pulsar Alt+Tab y pausa el juego al encontrar un mapa que cumple las condiciones.
 

@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from .guide_locale import bind, game, message, ui
+from app import config
 from app.config import DEFAULT_TEMPLATES
 from core.template_colors import template_color_hex
 from ui.shared import resource_path
@@ -254,6 +255,46 @@ def _restart():
     return panel
 
 
+def _integration_preview(topic: str) -> QWidget:
+    panel = _panel()
+    layout = QVBoxLayout(panel)
+    layout.setContentsMargins(18, 16, 18, 16)
+    layout.setSpacing(12)
+    hotkeys = topic == "game_hotkeys"
+    option = "Enable game setting hotkeys" if hotkeys else "Enable background restart (Premium)"
+    layout.addWidget(_label(lambda: ui(option), "#8ccaff" if hotkeys else "#c3abff", 15, True))
+    layout.addWidget(_label(lambda: message("integration.confirm"), "#becbda", 13))
+    if hotkeys:
+        rows = (
+            (config.TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY, "Skip chest animation:"),
+            (config.TOGGLE_AUTO_SELECT_UPGRADES_HOTKEY, "Auto Level-Up:"),
+            (config.TOGGLE_PARTICLES_OPACITY_HOTKEY, "Particles opacity:"),
+        )
+    else:
+        rows = ((config.HOTKEY.upper(), "background.start"), ("Alt+Tab", "background.switch"))
+    for key, label in rows:
+        row = QHBoxLayout()
+        keycap = _label(key.upper() if hotkeys else key)
+        keycap.setTextFormat(Qt.PlainText)
+        keycap.setAlignment(Qt.AlignCenter)
+        keycap.setMinimumWidth(86)
+        keycap.setStyleSheet(
+            "background:#223850; border:1px solid #416182; border-radius:6px;"
+            "padding:7px 10px; font-size:14px; font-weight:700; color:#deeeff;"
+        )
+        row.addWidget(keycap, 0, Qt.AlignVCenter)
+        row.addSpacing(6)
+        if hotkeys:
+            caption = lambda name=label: ui(name).rstrip(": ")
+        else:
+            caption = lambda name=label: message(name, start=ui("Start"))
+        row.addWidget(_label(caption, size=13), 1)
+        layout.addLayout(row)
+    if not hotkeys:
+        layout.addWidget(_label(lambda: message("background.match"), "#84ddb6", 13, True))
+    return panel
+
+
 def build_preview(topic: str) -> QWidget:
     """Return a standalone, width-responsive preview for a guide topic."""
     topic = str(topic).lower()
@@ -273,6 +314,8 @@ def build_preview(topic: str) -> QWidget:
         return panel
     if topic == "restart":
         return _restart()
+    if topic in ("game_hotkeys", "background"):
+        return _integration_preview(topic)
     if topic == "access":
         return _access()
     raise ValueError(f"Unknown guide preview: {topic}")
