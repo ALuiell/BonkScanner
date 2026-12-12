@@ -204,8 +204,19 @@ class NativeHookLoader:
             )
 
         cache_root = cls._persistent_hook_cache_dir(source_root)
+        target_path = cache_root / bundled_dll.name
         try:
-            cache_root.mkdir(parents=True, exist_ok=True)
+            cache_root.mkdir(parents=True, exist_ok=False)
+        except FileExistsError as exc:
+            # An existing runtime directory with a missing component may
+            # reflect a quarantine. A scanner restart is not permission to
+            # put the file back. Leave the directory and bundle untouched.
+            if not target_path.is_file():
+                raise HookDllAccessError(
+                    cls._format_dll_access_error(
+                        target_path, "Game Integration is missing from its existing folder."
+                    )
+                ) from exc
         except OSError as exc:
             raise HookDllAccessError(
                 cls._format_dll_access_error(
@@ -213,7 +224,6 @@ class NativeHookLoader:
                     f"Could not create the native helper runtime directory: {exc}",
                 )
             ) from exc
-        target_path = cache_root / bundled_dll.name
         copied_path = cls._sync_persistent_dll_copy(bundled_dll, target_path)
         return copied_path if copied_path is not None else bundled_dll
 

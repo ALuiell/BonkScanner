@@ -160,3 +160,44 @@ def test_component_warning_shows_plain_details_and_distinguishes_update_failure(
             owner.window.deleteLater()
             app.processEvents()
     assert texts[0] != texts[1]
+
+
+def test_unavailable_notice_survives_dismissal_and_settings_reopen_without_changing_preferences():
+    from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
+    from gui_app import MegabonkApp
+
+    app = QApplication.instance() or QApplication([])
+    owner = MagicMock()
+    owner.window = QWidget()
+    with (
+        patch.object(config, "get_game_reset_time", return_value=None),
+        patch.object(config, "NATIVE_HOOK_ENABLED", True),
+        patch.object(config, "NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED", True),
+        patch.object(config, "save_settings_with_game_reset") as save,
+    ):
+        view = SettingsDialog(owner.window, master=owner)
+        try:
+            owner._settings_dialog = view
+            view.show_page("hotkeys")
+            view.show()
+            app.processEvents()
+            assert all(label.isHidden() for label in view.integration_notices)
+            MegabonkApp.show_game_integration_error(owner, False, "missing")
+            app.processEvents()
+            warning, = view.findChildren(QMessageBox)
+            warning.accept()
+            assert all(not label.isHidden() for label in view.integration_notices)
+            assert view.native_hook_enabled_var.isChecked()
+            assert view.native_hook_hotkeys_enabled_var.isChecked()
+            assert not view._general_settings_dirty
+            view.close()
+            view = SettingsDialog(owner.window, master=owner)
+            assert all(not label.isHidden() for label in view.integration_notices)
+            assert view.restart_settings_page.isAncestorOf(view.integration_notices[0])
+            assert view.hotkeys_settings_page.isAncestorOf(view.integration_notices[1])
+            save.assert_not_called()
+        finally:
+            view.close()
+            owner.window.close()
+            owner.window.deleteLater()
+            app.processEvents()

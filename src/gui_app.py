@@ -120,6 +120,7 @@ class MegabonkApp:
         # delayed Shiboken deletion pointing at an address Qt has already
         # reused for a widget in the next dialog.
         self._settings_dialog = None
+        self.game_integration_unavailable = False
 
         suffix = l10n.tr(' — Read-only profile') if config.profile_read_only_reason() else ''
         l10n.display(self, 'setWindowTitle', l10n.tr('BonkScanner v{p0}{p1}', p0=CURRENT_VERSION, p1=suffix))
@@ -459,7 +460,14 @@ class MegabonkApp:
         self.after(1500, self.deferred_update_check)
 
     def show_game_integration_error(self, stale: bool, detail: str) -> None:
-        box = QMessageBox(self.window)
+        # Keep a visible explanation next to both saved preferences, even
+        # after the one-time warning is dismissed or Settings is reopened.
+        self.game_integration_unavailable = True
+        settings = self.__dict__.get("_settings_dialog")
+        if settings is not None:
+            settings.show_integration_unavailable()
+        parent = settings if settings is not None and settings.isVisible() else self.window
+        box = QMessageBox(parent)
         box.setAttribute(Qt.WA_DeleteOnClose)
         box.setAttribute(Qt.WA_ShowWithoutActivating)
         box.setIcon(QMessageBox.Warning)

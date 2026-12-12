@@ -422,6 +422,15 @@ class NativeHookLoaderTests(unittest.TestCase):
                     loader.inject_once()
                 self.assertFalse(cached_dll.exists())
                 self.assertEqual(loader.injected, [])
+                # A new scanner instance sees the existing directory. It
+                # must not interpret a missing file as a first installation.
+                with patch.object(NativeHookLoader, "_sync_persistent_dll_copy") as copy:
+                    for _ in range(2):
+                        with self.assertRaises(HookDllAccessError) as error:
+                            NativeHookLoader.resolve_dll_path()
+                        self.assertIn(str(cached_dll), str(error.exception))
+                    copy.assert_not_called()
+                self.assertFalse(cached_dll.exists())
             finally:
                 sys.executable = old_executable
                 restore_sys_attr("frozen", old_frozen)

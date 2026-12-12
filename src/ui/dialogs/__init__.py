@@ -1446,6 +1446,14 @@ class SettingsDialog(QDialog):
         self.native_hook_hotkeys_enabled_var.setChecked(config.NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED)
         hotkeys_layout.addWidget(_settings_group_label(l10n.tr('Game setting hotkeys')))
         hotkeys_layout.addWidget(self.native_hook_hotkeys_enabled_var, 0, Qt.AlignLeft)
+        self.integration_notices = []
+        for section in (restart_layout, hotkeys_layout):
+            notice = l10n.localized(QLabel, l10n.tr('Game setting hotkeys and background restart are off for this session. Keyboard restart is available while MegaBonk is focused.'))
+            notice.setObjectName("dialogHint")
+            notice.setWordWrap(True)
+            notice.setVisible(getattr(self.master, "game_integration_unavailable", False) is True)
+            section.addWidget(notice)
+            self.integration_notices.append(notice)
         native_keys_note = l10n.localized(QLabel, l10n.tr('These shortcuts only work while the MegaBonk window is active.'))
         native_keys_note.setObjectName("dialogHint")
         native_keys_note.setWordWrap(True)
@@ -1710,6 +1718,10 @@ class SettingsDialog(QDialog):
         self.settings_tabs.setCurrentWidget(target)
         if target is self.supporter_access_page:
             QTimer.singleShot(0, self.supporter_access_page.focus_primary_action)
+
+    def show_integration_unavailable(self) -> None:
+        for notice in self.integration_notices:
+            notice.show()
 
     def _on_settings_tab_changed(self, _index: int) -> None:
         on_editable_page = self.settings_tabs.currentWidget() in (

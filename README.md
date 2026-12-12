@@ -233,7 +233,10 @@ files on disk or change drop rates, character stats or item balance.
 Turning off both options disconnects Game Integration. The component stays
 in memory until MegaBonk closes. If its file becomes unavailable, the scanner
 disables these features for the session. Review the warning and your security
-software's protection history. Keyboard restart still requires game focus.
+software's protection history. If the component is missing from an existing
+integration folder, restarting the scanner leaves that file missing. A notice
+in both settings tabs explains why saved options are unavailable.
+Keyboard restart still requires game focus.
 
 ## Linux
 
