@@ -980,6 +980,9 @@ class _Garland(_Surface):
 
 
 class _HeaderTree(_Surface):
+    # The widest star halo extends above the tree button at its full 60px size.
+    TOP_BLEED = 8
+
     def __init__(self, parent, image, clock):
         super().__init__(parent, "christmasHeaderTree")
         self.source = image
@@ -1023,8 +1026,8 @@ class _HeaderTree(_Surface):
         painter.setRenderHint(QPainter.SmoothPixmapTransform)
         # Fit the visible tree and star instead of the transparent canvas margins.
         scale_x = self.width() / 118
-        scale_y = self.height() / 136
-        painter.translate(self.width() / 2 - 82 * scale_x, 1 - 22 * scale_y)
+        scale_y = (self.height() - self.TOP_BLEED) / 136
+        painter.translate(self.width() / 2 - 82 * scale_x, self.TOP_BLEED + 1 - 22 * scale_y)
         painter.scale(scale_x, scale_y)
         # The original image includes a baked star. Start at the tree tip
         # so that the animated star above it controls the apparent light.
@@ -1261,7 +1264,7 @@ class ChristmasDecorations(QObject):
             l10n.display(self.tree_button, "setAccessibleName", l10n.tr("Animate Christmas lights"))
             l10n.display(self.tree_button, "setToolTip", l10n.tr("Animate Christmas lights"))
             resources.connect(self.tree_button.clicked, self.animation.pulse)
-            self.tree = resources.own(_HeaderTree(self.tree_button, QPixmap(package.asset("header-tree")), self.animation))
+            self.tree = resources.own(_HeaderTree(host.window, QPixmap(package.asset("header-tree")), self.animation))
             globe_logo = QPixmap(resource_path("media/bonkscanner_icon2.png"))
             if globe_logo.isNull():
                 globe_logo = self.original_logo
@@ -1368,7 +1371,7 @@ class ChristmasDecorations(QObject):
         if self.snowball is not None:
             self.snowball.place()
         if not self.enabled:
-            for widget in (self.snow, self.garland, self.header_snow, self.tree_button, self.globe,
+            for widget in (self.snow, self.garland, self.header_snow, self.tree_button, self.tree, self.globe,
                            self.snowbank, self.skeleton, self.templates):
                 if widget is not None:
                     widget.hide()
@@ -1403,9 +1406,15 @@ class ChristmasDecorations(QObject):
         if visible:
             x = max(left, min(header.width() // 2 - height // 2, right - height - 8))
             self.tree_button.setGeometry(x, content.y(), height, height)
-            self.tree.setGeometry(self.tree_button.rect())
-            self.tree.show()
             self.tree_button.raise_()
+            # A child of the header or button would clip the glow at their top edge.
+            tree_origin = header.mapTo(self.host.window, self.tree_button.pos())
+            self.tree.setGeometry(QRect(tree_origin, self.tree_button.size()).adjusted(
+                0, -self.tree.TOP_BLEED, 0, 0,
+            ))
+            if first_show:
+                self.tree.stackUnder(self.snow)
+        self.tree.setVisible(visible)
         tree = self.tree_button.geometry() if visible else QRect()
         self.header_snow.place_decorations(tree, left, right)
         header_x = origin.x()

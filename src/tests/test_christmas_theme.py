@@ -107,6 +107,28 @@ def test_christmas_garland_follows_divider_and_tree_starts_wave(appearance):
     assert layout.contentsMargins().top() == 2
 
 
+def test_christmas_tree_halo_renders_above_its_button(appearance):
+    appearance.choose("christmas")
+    scene = appearance.owner._theme_decorations
+    scene.animation.set_enabled(False)
+    scene.tree_button.click()
+    tree = scene.tree
+    button_top = scene.tree_button.mapTo(appearance.window, QPoint())
+    assert tree.geometry().bottom() == button_top.y() + scene.tree_button.height() - 1
+    assert tree.x() == button_top.x() and tree.width() == scene.tree_button.width()
+
+    halo = tree.grab().toImage()
+    dpr = halo.devicePixelRatio()
+    y = round((button_top.y() - tree.y() - 2) * dpr)
+    assert halo.pixelColor(halo.width() // 2, y).alpha() > 0
+    assert halo.pixelColor(halo.width() // 2, 0).alpha() == 0
+
+    left, _right = scene.host.header.content_span()
+    appearance.owner.rec_flag.move(left + 30, appearance.owner.rec_flag.y())
+    scene._refresh()
+    assert scene.tree_button.isHidden() and tree.isHidden()
+
+
 def test_header_snow_accumulates_and_restarts_after_the_gust(appearance):
     appearance.choose("christmas")
     scene = appearance.owner._theme_decorations
