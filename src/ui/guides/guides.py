@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from ui import i18n as l10n
-from ui.dialogs.shell import DIALOG_REGULAR, dialog_body
+from ui.dialogs.shell import DIALOG_REGULAR, dialog_body, expand_dialog_height
 from ui.shared import resource_path
 from .guide_locale import bind, message, ui
 from .live_preview import LiveStatsGuidePreview
@@ -464,8 +464,7 @@ class QuickGuide(QDialog):
             self._slide = None
         self._stack.setCurrentWidget(page)
         if key == "restart":
-            available_height = self.screen().availableGeometry().height() - 80
-            self.resize(self.width(), max(self.height(), min(780, available_height)))
+            expand_dialog_height(self, 780)
         self.previous.setEnabled(index > 0)
         self.next.setEnabled(index < len(topics) - 1)
         group = TOUR if topic in TOUR else PREMIUM

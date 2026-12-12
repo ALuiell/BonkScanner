@@ -1,0 +1,19 @@
+/* Winter colors follow the existing adaptive layout and control geometry. */
+.QWidget, QStackedWidget, QSplitter { background: transparent; }
+QWidget#templateListSurface, QScrollArea { background: transparent; }
+QLabel, QCheckBox, QRadioButton { background: transparent; }
+QWidget#centralWidget, QWidget#centralContent { background-color: #101925; }
+QFrame#headerBar {
+    background: transparent; border-bottom-color: #304258; min-height: 65px;
+}
+QLabel#appLogo { min-width: 42px; min-height: 54px; }
+QFrame#appFooter { background-color: #101925; }
+QTabWidget#mainTabs::pane { background-color: #172332; }
+QPushButton#primary, QPushButton#segment[role="go"][active="true"],
+QTabBar::tab:selected { background-color: #336A88; }
+QPushButton#ghost, QPushButton#logChip { background: transparent; }
+QPushButton#logChip:checked { background-color: #21374C; }
+QPushButton#premiumAccessBadge {
+    color: #C4DBE9; background-color: #1D3042; border-color: #577488;
+}
+QPushButton#premiumAccessBadge:hover { background-color: #263D50; border-color: #91B8CE; }

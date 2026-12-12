@@ -303,7 +303,8 @@ class SessionStatsTabWidgetTests(unittest.TestCase):
         self._run(
             """
             from PySide6.QtWidgets import QPushButton
-            gears = [b for b in root.findChildren(QPushButton) if b.objectName() == "iconBtn"]
+            gears = [b for b in root.findChildren(QPushButton)
+                     if b.objectName() == "iconBtn" and b.property("guideTopic") is None]
             assert len(gears) == 1, gears
             gears[0].click()
             assert opened == [1], opened

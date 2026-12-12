@@ -1,6 +1,6 @@
 """BonkScanner layout adapter. Only this module discovers application internals."""
 from PySide6.QtCore import QPoint, QRect
-from PySide6.QtWidgets import QFrame, QTextEdit
+from PySide6.QtWidgets import QFrame, QScrollArea, QTextEdit
 
 from ui.themes.contracts import HeaderArea, TemplateArea, ThemeHost
 
@@ -32,9 +32,15 @@ def build_theme_host(owner) -> ThemeHost:
         header_area = HeaderArea(header, content_span, light_left)
 
     templates = None
+    template_scroll = None
     if left_tabs is not None and add_button is not None:
+        template_page = left_tabs.widget(0)
+        if template_page is not None:
+            template_scroll = template_page.findChild(QScrollArea)
         def available_rect():
             if not left_tabs.isVisible() or left_tabs.currentIndex() != 0:
+                return None
+            if template_scroll is not None and template_scroll.verticalScrollBar().maximum() > 0:
                 return None
             page = left_tabs.currentWidget()
             if page is None:
@@ -51,9 +57,11 @@ def build_theme_host(owner) -> ThemeHost:
     signals = []
     if left_tabs is not None:
         signals.append(left_tabs.currentChanged)
+    if template_scroll is not None:
+        signals.append(template_scroll.verticalScrollBar().rangeChanged)
     if editor is not None:
         signals.extend((editor.document().contentsChanged, editor.verticalScrollBar().valueChanged))
-    widgets = tuple(widget for widget in (window, header, left_tabs, right_tabs, editor)
+    widgets = tuple(widget for widget in (window, header, left_tabs, right_tabs, editor, template_scroll)
                     if widget is not None)
     return ThemeHost(
         window=window, header=header_area,

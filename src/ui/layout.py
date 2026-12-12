@@ -1290,7 +1290,8 @@ def _build_header_controls(app, controls):
     # states and the header no longer twitches on start and stop.
     app.toggle_btn = ScannerToggle()
     app.toggle_btn.toggle_requested.connect(app._scanner.toggle_main_loop)
-    controls.addWidget(app.toggle_btn)
+    # The frame follows the buttons' size hint when the header is taller.
+    controls.addWidget(app.toggle_btn, 0, Qt.AlignVCenter)
 
     app.settings_btn = l10n.localized(QPushButton, '')
     app.settings_btn.setObjectName("iconBtn")
