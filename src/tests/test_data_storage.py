@@ -209,6 +209,77 @@ class DataStorageTests(unittest.TestCase):
         for relative, payload in originals.items():
             self.assertEqual((self.install / relative).read_bytes(), payload)
 
+    def _move_legacy_to_custom_and_schedule_return(self, *, installed: bool) -> Path:
+        self.write_legacy_profile()
+        self.local.mkdir(parents=True)
+        (self.local / data_storage.INTEGRATION_MARKER).write_bytes(b"original marker")
+        if installed:
+            component = self.local / data_storage.INTEGRATION_COMPONENT
+            component.parent.mkdir()
+            component.write_bytes(b"original component")
+            (component.parent / "other.txt").write_bytes(b"unrelated")
+        custom = self.root / "custom"
+        with self.frozen():
+            data_storage.initialize_storage(acquire_active_lock=True)
+            self.assertTrue(data_storage.request_migration(custom).success)
+            data_storage._reset_for_tests()
+            moved = data_storage.initialize_storage(acquire_active_lock=True)
+            self.assertEqual(moved.migration_status, "success")
+            (custom / "config.json").write_bytes(b'{"HOTKEY":"f9"}')
+            self.assertTrue(data_storage.request_migration().success)
+            data_storage._reset_for_tests()
+        return custom
+
+    def test_return_to_recommended_preserves_existing_installation(self) -> None:
+        custom = self._move_legacy_to_custom_and_schedule_return(installed=True)
+        returned = self.initialize()
+        self.assertEqual(returned.migration_status, "success", returned.migration_message)
+        self.assertEqual(returned.data_dir, self.local)
+        for name in ("config.json", "merchant_history.jsonl", "stats_recordings/run.jsonl"):
+            self.assertEqual((self.local / name).read_bytes(), (custom / name).read_bytes())
+        self.assertEqual((self.local / data_storage.INTEGRATION_MARKER).read_bytes(), b"original marker")
+        component = self.local / data_storage.INTEGRATION_COMPONENT
+        self.assertEqual(component.read_bytes(), b"original component")
+        self.assertEqual((component.parent / "other.txt").read_bytes(), b"unrelated")
+
+    def test_return_to_recommended_keeps_missing_component_absent(self) -> None:
+        custom = self._move_legacy_to_custom_and_schedule_return(installed=False)
+        source_component = custom / data_storage.INTEGRATION_COMPONENT
+        source_component.parent.mkdir()
+        source_component.write_bytes(b"custom copy")
+        returned = self.initialize()
+        self.assertEqual(returned.migration_status, "success", returned.migration_message)
+        self.assertEqual((self.local / data_storage.INTEGRATION_MARKER).read_bytes(), b"original marker")
+        self.assertFalse((self.local / data_storage.INTEGRATION_COMPONENT.parent).exists())
+        self.assertEqual(source_component.read_bytes(), b"custom copy")
+
+    def test_return_to_recommended_with_only_existing_component_directory(self) -> None:
+        self._move_legacy_to_custom_and_schedule_return(installed=True)
+        marker = self.local / data_storage.INTEGRATION_MARKER
+        marker.unlink()
+        returned = self.initialize()
+        self.assertEqual(returned.migration_status, "success", returned.migration_message)
+        self.assertTrue(marker.is_file())
+        self.assertEqual((self.local / data_storage.INTEGRATION_COMPONENT).read_bytes(), b"original component")
+
+    def test_return_to_recommended_preserves_destination_after_rollback(self) -> None:
+        custom = self._move_legacy_to_custom_and_schedule_return(installed=True)
+        replace = data_storage.os.replace
+
+        def fail_on_history(source, destination):
+            if Path(destination) == self.local / "merchant_history.jsonl":
+                raise OSError("simulated publish failure")
+            return replace(source, destination)
+
+        with patch.object(data_storage.os, "replace", side_effect=fail_on_history):
+            returned = self.initialize()
+        self.assertEqual(returned.migration_status, "failed")
+        self.assertIn("simulated publish failure", returned.migration_message)
+        self.assertEqual(returned.data_dir, custom)
+        self.assertFalse((self.local / "config.json").exists())
+        self.assertEqual((self.local / data_storage.INTEGRATION_MARKER).read_bytes(), b"original marker")
+        self.assertEqual((self.local / data_storage.INTEGRATION_COMPONENT).read_bytes(), b"original component")
+
     def test_legacy_component_moves_to_custom_profile_without_a_recovery_prompt(self) -> None:
         from infra.hook_loader import NativeHookLoader
 

@@ -390,6 +390,21 @@ def _migration_sources(source: Path, component_root: Path | None = None) -> tupl
     return tuple(sorted(pairs, key=lambda pair: pair[1].as_posix().lower()))
 
 
+def _integration_files_to_preserve(target: Path) -> set[Path]:
+    # A legacy profile can leave integration state in the recommended folder
+    # before the user moves back there. Keep it out of staging and rollback.
+    marker = target / INTEGRATION_MARKER
+    component = target / INTEGRATION_COMPONENT
+    _reject_linked_destination(target, marker)
+    _reject_linked_destination(target, component)
+    if marker.is_file():
+        # An absent component with an installation marker must stay absent.
+        return {Path(INTEGRATION_MARKER), INTEGRATION_COMPONENT}
+    if component.parent.is_dir():
+        return {INTEGRATION_COMPONENT}
+    return set()
+
+
 def _legacy_cleanup_targets(source: Path) -> tuple[Path, ...]:
     targets: list[Path] = []
     component = source / INTEGRATION_COMPONENT
@@ -811,7 +826,14 @@ def _perform_pending_migration(
                 validate_roll_history(json.loads(roll_path.read_text(encoding="utf-8")))
             except (OSError, ValueError, TypeError, UnicodeError) as exc:
                 raise StorageError(f"The roll history could not be validated: {exc}") from exc
-        sources = _migration_sources(source, component_root)
+        preserved = _integration_files_to_preserve(target)
+
+        def selected_sources() -> tuple[tuple[Path, Path], ...]:
+            return tuple(
+                pair for pair in _migration_sources(source, component_root) if pair[1] not in preserved
+            )
+
+        sources = selected_sources()
         before = {relative: _file_signature(path) for path, relative in sources}
 
         if staging.exists():
@@ -828,11 +850,11 @@ def _perform_pending_migration(
             if copied[0] != before[relative][0] or copied[2] != before[relative][2]:
                 raise StorageError(f"Migration verification failed for {relative}.")
 
-        if carry_component_marker:
+        if carry_component_marker and Path(INTEGRATION_MARKER) not in preserved:
             # Preserve a prior installation even if the component was removed.
             (staging / INTEGRATION_MARKER).touch(exist_ok=True)
 
-        current_sources = _migration_sources(source, component_root)
+        current_sources = selected_sources()
         current_relatives = tuple(relative for _, relative in current_sources)
         if current_relatives != tuple(before):
             raise StorageError("Legacy data changed while it was being copied. Try again after closing other copies.")
