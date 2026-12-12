@@ -1436,12 +1436,21 @@ class SettingsDialog(QDialog):
         restart_layout.addWidget(_settings_group_label(l10n.tr('Game Integration')))
         self.native_hook_enabled_var = l10n.localized(QCheckBox, l10n.tr('Enable background restart (Premium)'))
         self.native_hook_enabled_var.setChecked(config.NATIVE_HOOK_ENABLED)
-        has_native_access = callable(getattr(self.master, "has_premium_feature", None)) and bool(self.master.has_premium_feature("native_hook"))
+        self.restart_premium_badge = PremiumFeatureBadge(
+            has_access=False, open_support=lambda: self.show_page("support")
+        )
+        self.native_hook_enabled_var.toggled.connect(self._refresh_restart_access)
         native_restart_row = QHBoxLayout()
         native_restart_row.addWidget(self.native_hook_enabled_var)
-        native_restart_row.addWidget(PremiumFeatureBadge(has_access=has_native_access, open_support=lambda: self.show_page("support")))
+        native_restart_row.addWidget(self.restart_premium_badge)
         native_restart_row.addStretch(1)
         restart_layout.addLayout(native_restart_row)
+        self.restart_access_notice = l10n.localized(
+            QLabel, l10n.tr('Background restart is inactive without Premium. Your game setting hotkeys remain free.')
+        )
+        self.restart_access_notice.setObjectName("dialogHint")
+        self.restart_access_notice.setWordWrap(True)
+        restart_layout.addWidget(self.restart_access_notice)
         self.native_hook_hotkeys_enabled_var = l10n.localized(QCheckBox, l10n.tr('Enable game setting hotkeys'))
         self.native_hook_hotkeys_enabled_var.setChecked(config.NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED)
         hotkeys_layout.addWidget(_settings_group_label(l10n.tr('Game setting hotkeys')))
@@ -1612,6 +1621,7 @@ class SettingsDialog(QDialog):
         self.reset_timing_timer = QTimer(self)
         self.reset_timing_timer.setInterval(1000)
         self.reset_timing_timer.timeout.connect(self._refresh_live_reset_timing)
+        self.reset_timing_timer.timeout.connect(self._refresh_restart_access)
 
         self._localization.changed.connect(self._retranslate_localized_ui)
         self._retranslate_localized_ui()
@@ -1719,11 +1729,29 @@ class SettingsDialog(QDialog):
         if target is self.supporter_access_page:
             QTimer.singleShot(0, self.supporter_access_page.focus_primary_action)
 
+    def _refresh_restart_access(self) -> None:
+        # Settings is reused. A cached grant can also expire while the
+        # dialog stays open without producing a subscription event.
+        check = getattr(self.master, "has_premium_feature", None)
+        allowed = callable(check) and bool(check("native_hook"))
+        state = "active" if allowed else "locked"
+        if self.restart_premium_badge.property("premiumState") != state:
+            self.restart_premium_badge.set_access_state(allowed)
+        # Never erase a saved preference. Allow users to turn it off
+        # after expiry, but only Premium users can turn it back on.
+        box = self.native_hook_enabled_var
+        box.setEnabled(allowed or box.isChecked())
+        self.restart_access_notice.setVisible(
+            box.isChecked() and not allowed and self.integration_notices[0].isHidden()
+        )
+
     def show_integration_unavailable(self) -> None:
+        self.restart_access_notice.hide()
         for notice in self.integration_notices:
             notice.show()
 
     def _on_settings_tab_changed(self, _index: int) -> None:
+        self._refresh_restart_access()
         on_editable_page = self.settings_tabs.currentWidget() in (
             self.general_settings_page, self.hotkeys_settings_page, self.restart_settings_page
         )
@@ -2204,9 +2232,11 @@ class SettingsDialog(QDialog):
             toggle_keys.append(_read_text(control).strip() if control is not None else fallback)
         enabling_restart = native_enabled and not config.NATIVE_HOOK_ENABLED
         enabling_hotkeys = native_keys_enabled and not config.NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED
-        if enabling_restart:
+        confirm_restart = False
+        if native_enabled and (enabling_restart or enabling_hotkeys):
             has_premium = getattr(self.master, "has_premium_feature", None)
-            if not callable(has_premium) or not has_premium("native_hook"):
+            confirm_restart = callable(has_premium) and bool(has_premium("native_hook"))
+            if enabling_restart and not confirm_restart:
                 QMessageBox.warning(self, l10n.tr('Premium required'), l10n.tr('Background restart requires Premium.'))
                 return False
         if native_keys_enabled:
@@ -2232,7 +2262,7 @@ class SettingsDialog(QDialog):
             features = []
             if native_keys_enabled:
                 features.append(l10n.tr('Hotkeys only toggle the three selected game settings while MegaBonk is focused.'))
-            if native_enabled:
+            if confirm_restart:
                 features.append(l10n.tr('Auto-Reroll can restart runs in the background and pause the game when a map matches.'))
             if not ask_app_confirmation(
                 self,
@@ -2518,7 +2548,7 @@ class SettingsDialog(QDialog):
             apply_runtime_step(
                 "success log",
                 lambda: self.master.log(
-                    "[*] Settings saved and applied successfully!",
+                    "[*] Settings saved.",
                     tag="success",
                 ),
             )

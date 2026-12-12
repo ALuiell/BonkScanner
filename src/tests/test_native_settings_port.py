@@ -49,6 +49,77 @@ def test_only_background_restart_requires_premium_before_save():
         save.assert_not_called()
 
 
+def test_expired_restart_preference_does_not_advertise_background_restart_for_free_hotkeys():
+    view = dialog(native_hook_enabled_var=FakeCheckbox(True))
+    with (
+        patch.object(config, "NATIVE_HOOK_ENABLED", True),
+        patch.object(config, "NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED", False),
+        patch("ui.dialogs.l10n.tr", side_effect=lambda source: source),
+        patch("ui.dialogs.ask_app_confirmation", return_value=False) as confirm,
+        patch.object(config, "save_settings_with_game_reset") as save,
+    ):
+        assert SettingsDialog.save(view) is False
+        note = confirm.call_args.kwargs["note"]
+        assert "Hotkeys" in note
+        assert "Auto-Reroll" not in note
+        save.assert_not_called()
+
+
+def test_reused_dialog_tracks_restart_access_and_preserves_free_bindings():
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    owner = MagicMock()
+    owner.has_premium_feature.return_value = False
+    with (
+        patch.object(config, "NATIVE_HOOK_ENABLED", False),
+        patch.object(config, "NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED", True),
+        patch.object(config, "get_game_reset_time", return_value=None),
+        patch.object(config, "save_settings_with_game_reset") as save,
+    ):
+        view = SettingsDialog(None, master=owner)
+        try:
+            view.show_page("restart")
+            box = view.native_hook_enabled_var
+            badge = view.restart_premium_badge
+            assert not box.isEnabled()
+            assert badge.property("premiumState") == "locked"
+            badge.click()
+            assert view.settings_tabs.currentWidget() is view.supporter_access_page
+            owner.has_premium_feature.return_value = True
+            view.show_page("restart")
+            assert box.isEnabled()
+            assert badge.property("premiumState") == "active"
+            assert not view._general_settings_dirty
+
+            config.NATIVE_HOOK_ENABLED = True
+            view.reload_from_config()
+            view.toggle_skip_chest_animation_hotkey_entry.setText("f12")
+            owner.has_premium_feature.return_value = False
+            view.reset_timing_timer.timeout.emit()
+            assert badge.property("premiumState") == "locked"
+            assert box.isChecked() and box.isEnabled()
+            assert not view.restart_access_notice.isHidden()
+            assert view.native_hook_hotkeys_enabled_var.isChecked()
+            assert view.native_hook_hotkeys_enabled_var.isEnabled()
+            assert view.toggle_skip_chest_animation_hotkey_entry.text() == "f12"
+            assert not view._general_settings_dirty
+            box.click()
+            assert not box.isChecked() and not box.isEnabled()
+            assert view.restart_access_notice.isHidden()
+            assert config.NATIVE_HOOK_ENABLED
+            owner.has_premium_feature.return_value = True
+            view.reload_from_config()
+            assert box.isEnabled() and box.isChecked()
+            assert view.restart_access_notice.isHidden()
+            assert badge.property("premiumState") == "active"
+            save.assert_not_called()
+        finally:
+            view.close()
+            view.deleteLater()
+            app.processEvents()
+
+
 def test_free_user_can_enable_and_rebind_game_hotkeys():
     from PySide6.QtWidgets import QApplication
 
