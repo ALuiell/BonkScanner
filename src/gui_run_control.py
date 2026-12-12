@@ -599,6 +599,10 @@ class RunControl:
         if not foreground_window:
             return None
         try:
+            # During minimization Windows can still return the old foreground
+            # handle even though the game has already left the screen.
+            if hasattr(win32gui, "IsIconic") and win32gui.IsIconic(foreground_window):
+                return None
             _, foreground_process_id = win32process.GetWindowThreadProcessId(foreground_window)
         except Exception:
             return None

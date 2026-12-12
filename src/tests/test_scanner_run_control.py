@@ -92,6 +92,18 @@ class RunControlTests(unittest.TestCase):
             with patch_everywhere("win32process", fake_process):
                 self.assertFalse(run_control.is_game_window_active(PROCESS_NAME))
 
+    def test_minimized_game_cannot_receive_shortcuts_while_windows_retains_its_foreground_handle(self):
+        control = build_run_control()
+        control.attached_game_process_id = lambda: 1234
+        control.find_game_window_by_pid = Mock(return_value=111)
+        gui = SimpleNamespace(GetForegroundWindow=lambda: 111, IsIconic=Mock(return_value=True))
+        process = SimpleNamespace(GetWindowThreadProcessId=lambda _window: (10, 1234))
+        with patch_everywhere("win32gui", gui), patch_everywhere("win32process", process):
+            self.assertIsNone(control._focused_settings_game())
+            self.assertFalse(control.is_game_window_active(PROCESS_NAME))
+            gui.IsIconic.return_value = False
+            self.assertEqual(control._focused_settings_game(), 1234)
+
     def test_game_window_focus_returns_false_without_game_pid(self) -> None:
         run_control = build_run_control()
         run_control.get_game_process_id = lambda: None
