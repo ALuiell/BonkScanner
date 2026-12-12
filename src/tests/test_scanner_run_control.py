@@ -1238,6 +1238,7 @@ class FocusWaitTests(unittest.TestCase):
             patch.object(gui_run_control, "os", SimpleNamespace(name="nt")),
         ):
             for expected in (None, None, 1234, 1234, 5678):
+                control._connect_after = 0
                 control.check_game_integration()
                 control._connection_worker.join(2)
                 self.assertFalse(control._connection_worker.is_alive())
@@ -1245,6 +1246,22 @@ class FocusWaitTests(unittest.TestCase):
         self.assertEqual([args.kwargs["expected_pid"] for args in loader.inject_once.call_args_list],
                          [1234, 1234, 5678])
         loader.request_restart_run.assert_not_called()
+
+    def test_slow_game_start_keeps_retrying_with_backoff(self):
+        control = build_run_control()
+        loader = control._native_hook_loader = Mock()
+        control.find_game_process_id = Mock(return_value=5678)
+        control._game_setting_hotkeys_enabled = Mock(return_value=True)
+        loader.inject_once.side_effect = [gui_run_control.HookProcessNotReadyError("loading")] * 11 + [
+            SimpleNamespace(pid=5678)
+        ]
+        with patch.object(gui_run_control.time, "monotonic") as clock:
+            for index in range(12):
+                clock.return_value = 31 * index
+                control._connect_game_integration(loader)
+                control._connect_game_integration(loader)
+                self.assertEqual(loader.inject_once.call_count, index + 1)
+        self.assertEqual(control._connected_game_pid, 5678)
 
     def test_queued_connection_respects_disable_access_shutdown_and_missing_component(self):
         control = build_run_control()

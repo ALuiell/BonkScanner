@@ -362,10 +362,10 @@ def _iter_tree_files(root: Path) -> Iterable[Path]:
             yield path
 
 
-def _migration_sources(source: Path) -> tuple[tuple[Path, Path], ...]:
+def _migration_sources(source: Path, component_root: Path) -> tuple[tuple[Path, Path], ...]:
     pairs: list[tuple[Path, Path]] = []
-    component = source / INTEGRATION_COMPONENT
-    _reject_linked_destination(source, component)
+    component = component_root / INTEGRATION_COMPONENT
+    _reject_linked_destination(component_root, component)
     if component.is_file():
         pairs.append((component, INTEGRATION_COMPONENT))
     for name in MIGRATION_FILES:
@@ -751,8 +751,8 @@ def _perform_pending_migration(
         return state
     source = _storage_path(str(migration.get("source") or installation))
     target = _storage_path(str(migration.get("target") or recommended))
-    current = _context_from_state(installation, recommended, key, state).data_dir
-    if _normalized_path(source) != _normalized_path(current):
+    current = _context_from_state(installation, recommended, key, state)
+    if _normalized_path(source) != _normalized_path(current.data_dir):
         raise StorageError("The pending migration source does not match the active data folder.")
     if _paths_overlap(source, target):
         raise StorageError("The source and destination data folders must be separate.")
@@ -779,11 +779,9 @@ def _perform_pending_migration(
             raise StorageError("The source data folder is in use by another BonkScanner instance.")
         if not target_lock.acquire():
             raise StorageError("The destination data folder is in use by another BonkScanner instance.")
-        carry_component_marker = (
-            _context_from_state(installation, recommended, key, state).mode == "legacy"
-            and _normalized_path(target) != _normalized_path(recommended)
-        )
-        if carry_component_marker:
+        component_root = source
+        carry_component_marker = False
+        if current.mode == "legacy" and _normalized_path(target) != _normalized_path(recommended):
             component_lock = _ProcessFileLock(recommended / DATA_LOCK_NAME)
             if not component_lock.acquire():
                 raise StorageError("The recommended data folder is in use by another BonkScanner instance.")
@@ -791,6 +789,8 @@ def _perform_pending_migration(
                 (recommended / INTEGRATION_MARKER).exists()
                 or (recommended / INTEGRATION_COMPONENT.parent).exists()
             )
+            if carry_component_marker:
+                component_root = recommended
         if not _profile_exists(source):
             raise StorageError(f"The source data folder has no BonkScanner profile: {source}")
         _guard_other_installation_journals(target, state, key)
@@ -809,7 +809,7 @@ def _perform_pending_migration(
                 validate_roll_history(json.loads(roll_path.read_text(encoding="utf-8")))
             except (OSError, ValueError, TypeError, UnicodeError) as exc:
                 raise StorageError(f"The roll history could not be validated: {exc}") from exc
-        sources = _migration_sources(source)
+        sources = _migration_sources(source, component_root)
         before = {relative: _file_signature(path) for path, relative in sources}
 
         if staging.exists():
@@ -827,11 +827,10 @@ def _perform_pending_migration(
                 raise StorageError(f"Migration verification failed for {relative}.")
 
         if carry_component_marker:
-            # The legacy component lives outside the profile being moved.
-            # Preserve its loss state without copying from another profile.
+            # Preserve a prior installation even if the component was removed.
             (staging / INTEGRATION_MARKER).touch(exist_ok=True)
 
-        current_sources = _migration_sources(source)
+        current_sources = _migration_sources(source, component_root)
         current_relatives = tuple(relative for _, relative in current_sources)
         if current_relatives != tuple(before):
             raise StorageError("Legacy data changed while it was being copied. Try again after closing other copies.")

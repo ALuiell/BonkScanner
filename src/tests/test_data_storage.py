@@ -209,6 +209,26 @@ class DataStorageTests(unittest.TestCase):
         for relative, payload in originals.items():
             self.assertEqual((self.install / relative).read_bytes(), payload)
 
+    def test_legacy_component_moves_to_custom_profile_without_a_recovery_prompt(self) -> None:
+        from infra.hook_loader import NativeHookLoader
+
+        self.write_legacy_profile()
+        bundle = self.root / "bundle"
+        shipped = bundle / NativeHookLoader.DEFAULT_RELATIVE_DLL
+        shipped.parent.mkdir(parents=True)
+        shipped.write_bytes(b"component")
+        custom = self.root / "my-data"
+        with self.frozen():
+            data_storage.initialize_storage(acquire_active_lock=True)
+            component = NativeHookLoader.resolve_dll_path(base_path=bundle)
+            self.assertTrue(data_storage.request_migration(custom).success)
+        data_storage._reset_for_tests()
+        with self.frozen():
+            migrated = data_storage.initialize_storage(acquire_active_lock=True)
+            self.assertEqual(migrated.migration_status, "success")
+            self.assertEqual((custom / data_storage.INTEGRATION_COMPONENT).read_bytes(), component.read_bytes())
+            self.assertEqual(NativeHookLoader.resolve_dll_path(base_path=bundle), custom / data_storage.INTEGRATION_COMPONENT)
+
     def test_legacy_component_marker_is_carried_to_custom_profile(self) -> None:
         from infra.hook_loader import HookDllAccessError, NativeHookLoader
 

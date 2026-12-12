@@ -114,7 +114,8 @@ class RunControl:
         self._show_integration_error = show_integration_error
         self._connected_game_pid: int | None = None
         self._connection_worker: threading.Thread | None = None
-        self._connection_attempts = 0
+        self._connect_after = 0.0
+        self._connect_delay = 1.0
         self._connection_target: int | None = None
         self._native_hook_stopped = False
         self._native_hook_disconnect_pending = False
@@ -205,24 +206,26 @@ class RunControl:
                 self._log("[*] Game Integration disconnected.")
             if self._connection_target != pid:
                 self._connection_target = pid
-                self._connection_attempts = 0
-            if not pid or pid == self._connected_game_pid or self._connection_attempts >= 10:
+                self._connect_after = 0.0
+                self._connect_delay = 1.0
+            if not pid or pid == self._connected_game_pid or time.monotonic() < self._connect_after:
                 return
             if self.attached_game_process_id() not in (None, pid):
                 return
-            # Bound startup retries for a game that never becomes ready.
-            # Explicit actions can still connect later through the same loader.
-            self._connection_attempts += 1
             try:
                 result = loader.inject_once(expected_pid=pid)
             except HookProcessNotFoundError:
                 return
+            except HookProcessNotReadyError as exc:
+                # Unity may spend much longer than ten seconds loading a scene.
+                if self._connect_delay == 1.0:
+                    self._log(f"[WAIT] Game Integration is waiting for MegaBonk. {exc}", tag="warning")
+                self._connect_after = time.monotonic() + self._connect_delay
+                self._connect_delay = min(30.0, self._connect_delay * 2)
             except (HookDllAccessError, OSError) as exc:
                 self._disable_unavailable_integration(exc)
             except HookLoadError as exc:
-                if isinstance(exc, HookProcessNotReadyError) and self._connection_attempts < 10:
-                    return
-                self._connection_attempts = 10
+                self._connect_after = float("inf")
                 self._log(f"[WAIT] Game Integration could not connect. {exc}", tag="warning")
             else:
                 if not self._native_hook_stopped:
