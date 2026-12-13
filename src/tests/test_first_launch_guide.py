@@ -29,6 +29,13 @@ class FirstLaunchGuideConfigTests(unittest.TestCase):
             )
         )
 
+    def test_upgrade_from_3_1_4_shows_the_redesigned_quick_guide(self) -> None:
+        self.assertFalse(
+            config.resolve_auto_reroll_setup_guide_acknowledged(
+                True, config_existed=True, saved_version=3
+            )
+        )
+
     def test_only_an_acknowledgement_for_the_current_version_wins(self) -> None:
         self.assertFalse(
             config.resolve_auto_reroll_setup_guide_acknowledged(

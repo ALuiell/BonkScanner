@@ -956,9 +956,8 @@ def resolve_stop_scanning_on_player_movement(saved_value) -> bool:
     return saved_value if isinstance(saved_value, bool) else False
 
 
-# Version 3 explains scanner-only saving and margin changes that extend the hold.
-# Existing installations see the updated instructions once.
-AUTO_REROLL_SETUP_GUIDE_VERSION = 3
+# Show the redesigned Quick Guide to users who acknowledged the old setup dialog.
+AUTO_REROLL_SETUP_GUIDE_VERSION = 4
 AUTO_REROLL_SETUP_GUIDE_ACKNOWLEDGED = (
     resolve_auto_reroll_setup_guide_acknowledged(
         user_config.get("AUTO_REROLL_SETUP_GUIDE_ACKNOWLEDGED"),
