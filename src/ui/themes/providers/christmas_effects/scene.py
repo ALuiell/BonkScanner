@@ -979,6 +979,38 @@ class _Garland(_Surface):
             painter.drawEllipse(QPointF(x, y), 1.35 + .32 * strength, 1.8 + .3 * strength)
 
 
+class _TreeButton(QPushButton):
+    """Keep the focus outline for keyboard navigation, including reverse Tab."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setObjectName("christmasTreeButton")
+        self.setProperty("keyboardFocus", False)
+        self.setStyleSheet(
+            'QPushButton#christmasTreeButton { background: transparent; border: 1px solid transparent; padding: 0; outline: none; }'
+            'QPushButton#christmasTreeButton[keyboardFocus="true"]:focus { border-color: #7299ad; border-radius: 8px; }'
+        )
+
+    def _set_keyboard_focus(self, visible):
+        if self.property("keyboardFocus") != visible:
+            self.setProperty("keyboardFocus", visible)
+            self.style().unpolish(self)
+            self.style().polish(self)
+            self.update()
+
+    def focusInEvent(self, event):
+        self._set_keyboard_focus(event.reason() in (Qt.TabFocusReason, Qt.BacktabFocusReason))
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event):
+        self._set_keyboard_focus(False)
+        super().focusOutEvent(event)
+
+    def mousePressEvent(self, event):
+        self._set_keyboard_focus(False)
+        super().mousePressEvent(event)
+
+
 class _HeaderTree(_Surface):
     # The widest star halo extends above the tree button at its full 60px size.
     TOP_BLEED = 8
@@ -1254,12 +1286,7 @@ class ChristmasDecorations(QObject):
                 self.templates = resources.own(_Sprite(
                     host.templates.widget, QPixmap(package.asset("templates-winter")), "christmasTemplatesSnow",
                 ))
-            self.tree_button = resources.own(QPushButton(header))
-            self.tree_button.setObjectName("christmasTreeButton")
-            self.tree_button.setStyleSheet(
-                "QPushButton#christmasTreeButton { background: transparent; border: 1px solid transparent; padding: 0; }"
-                "QPushButton#christmasTreeButton:focus { border-color: #7299ad; border-radius: 8px; }"
-            )
+            self.tree_button = resources.own(_TreeButton(header))
             self.tree_button.setCursor(Qt.PointingHandCursor)
             l10n.display(self.tree_button, "setAccessibleName", l10n.tr("Animate Christmas lights"))
             l10n.display(self.tree_button, "setToolTip", l10n.tr("Animate Christmas lights"))

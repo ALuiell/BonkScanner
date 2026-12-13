@@ -107,6 +107,51 @@ def test_christmas_garland_follows_divider_and_tree_starts_wave(appearance):
     assert layout.contentsMargins().top() == 2
 
 
+def test_tree_outline_only_follows_tab_navigation(qtbot):
+    from PySide6.QtWidgets import QPushButton, QVBoxLayout
+    from ui.themes.providers.christmas_effects.scene import _TreeButton
+
+    window = QWidget()
+    qtbot.addWidget(window)
+    layout = QVBoxLayout(window)
+    before = QPushButton("Before", window)
+    tree = _TreeButton(window)
+    tree.setFixedSize(60, 60)
+    after = QPushButton("After", window)
+    for button in (before, tree, after):
+        layout.addWidget(button)
+    clicked = Mock()
+    tree.clicked.connect(clicked)
+    window.show()
+    window.activateWindow()
+    before.setFocus()
+    qtbot.waitUntil(before.hasFocus)
+
+    qtbot.mouseClick(tree, Qt.LeftButton)
+    assert tree.hasFocus()
+    mouse_image = tree.grab().toImage()
+
+    before.setFocus()
+    qtbot.keyClick(before, Qt.Key_Tab)
+    assert tree.hasFocus()
+    keyboard_image = tree.grab().toImage()
+    assert keyboard_image != mouse_image
+    qtbot.keyClick(tree, Qt.Key_Space)
+    assert tree.grab().toImage() == keyboard_image
+
+    qtbot.keyClick(tree, Qt.Key_Tab)
+    assert after.hasFocus()
+    qtbot.keyClick(after, Qt.Key_Tab, Qt.ShiftModifier)
+    assert tree.hasFocus()
+    assert tree.grab().toImage() == keyboard_image
+
+    # A click must also remove an outline left by earlier keyboard navigation.
+    qtbot.mouseClick(tree, Qt.LeftButton)
+    assert tree.hasFocus()
+    assert tree.grab().toImage() == mouse_image
+    assert clicked.call_count == 3
+
+
 def test_christmas_tree_halo_renders_above_its_button(appearance):
     appearance.choose("christmas")
     scene = appearance.owner._theme_decorations
