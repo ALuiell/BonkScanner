@@ -1460,6 +1460,28 @@ class FocusWaitTests(unittest.TestCase):
 
         loader.uninitialize.assert_called_once_with()
 
+    def test_expired_background_access_falls_back_even_when_disconnect_fails(self):
+        for failure in (None, OSError("disconnect failed")):
+            with self.subTest(failure=failure):
+                loader = Mock()
+                loader.uninitialize.side_effect = failure
+                provider = gui_run_control.HookRunControlProvider(loader)
+                scanner, control = build_pair(provider=provider)
+                control._native_hook_loader = loader
+                control._has_native_restart_access = lambda: False
+                control.is_game_window_active = lambda _name: False
+                scanner.scan_event.set()
+                keyboard = FakeKeyboardModule()
+                with patch.object(gui_run_control, "keyboard", keyboard), \
+                        patch.object(config, "NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED", False):
+                    self.assertFalse(scanner.reroll_map())
+                self.assertTrue(control.is_keyboard_run_control_active())
+                loader.request_restart_run.assert_not_called()
+                self.assertEqual(keyboard.press_and_release_calls, [])
+                if failure:
+                    self.assertTrue(control._native_hook_disconnect_pending)
+                    self.assertTrue(any("disconnect failed" in str(msg) for msg, _ in control.calls["log"]))
+
     def test_confirmed_target_presses_nothing_without_the_keyboard_module(self) -> None:
         run_control = build_run_control()
 

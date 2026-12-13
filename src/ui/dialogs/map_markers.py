@@ -19,13 +19,10 @@ from PySide6.QtWidgets import (
     QDialog,
     QDoubleSpinBox,
     QFrame,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QMessageBox,
     QPushButton,
-    QStyle,
-    QStyleOptionGroupBox,
     QVBoxLayout,
     QWidget,
 )
@@ -45,35 +42,7 @@ from ui.dialogs.shell import (
     dialog_footer,
     dialog_note,
 )
-from ui.shared import PremiumFeatureBadge, _make_scroll_section, resource_path
-
-
-class _PremiumMapGroup(QGroupBox):
-    """Use the native group-title gap for a transparent, clickable title."""
-
-    def __init__(self):
-        super().__init__("Premium")
-        self.title_badge = None
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if self.title_badge is not None:
-            option = QStyleOptionGroupBox()
-            self.initStyleOption(option)
-            bounds = self.style().subControlRect(
-                QStyle.CC_GroupBox, option, QStyle.SC_GroupBoxLabel, self
-            )
-            # The native title only reserves the border gap. Give the visible
-            # title its own full size so neither the icon nor text can be
-            # clipped by the native label rectangle.
-            title_size = self.title_badge.sizeHint()
-            title_height = max(title_size.height(), self.title_badge.minimumHeight())
-            self.title_badge.setGeometry(
-                14,
-                max(0, bounds.center().y() - title_height // 2),
-                title_size.width(),
-                title_height,
-            )
+from ui.shared import PremiumFeatureGroup, _make_scroll_section, resource_path
 
 
 def _premium_map_option(checkbox, description, control, parent, *, topic, locked=False, open_guide=None):
@@ -442,7 +411,9 @@ class MapMarkerSettingsDialog(QDialog):
         behavior_layout.addWidget(appearance_option, 1)
         layout.addWidget(behavior_card)
 
-        premium_card = _PremiumMapGroup()
+        premium_card = PremiumFeatureGroup(
+            has_access=self._has_premium_access, open_support=self._open_support,
+        )
         self.premium_card = premium_card
         premium_card.setObjectName("mapMarkerPremiumGroup")
         premium_layout = QVBoxLayout(premium_card)
@@ -505,19 +476,7 @@ class MapMarkerSettingsDialog(QDialog):
             open_guide=(lambda: open_quick_guide("stock", owner=self)) if open_quick_guide else None,
         )
         premium_options.addWidget(self.merchant_row, 1)
-        self.premium_group_badge = PremiumFeatureBadge(
-            has_access=self._has_premium_access,
-            open_support=self._open_support,
-            parent=premium_card,
-        )
-        self.premium_group_badge.setProperty("mapPremiumTitle", True)
-        self.premium_group_badge.setIconSize(QSize(15, 15))
-        self.premium_group_badge.setFixedHeight(26)
-        premium_card.title_badge = self.premium_group_badge
-        self.premium_group_badge.ensurePolished()
-        self.premium_group_badge.adjustSize()
-        self.premium_group_badge.move(14, 0)
-        self.premium_group_badge.raise_()
+        self.premium_group_badge = premium_card.title_badge
 
         for control in (
             self.minimap_enabled_switch,

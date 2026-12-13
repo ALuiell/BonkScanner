@@ -459,6 +459,10 @@ class QuickGuide(QDialog):
         if page is None:
             self._pages[key] = page = self._make_card(topic)
             self._stack.addWidget(page)
+        if key in ("game_hotkeys", "background"):
+            preview = page.findChild(QWidget, "guidePreviewPanel")
+            if preview is not None:
+                preview.refresh_keys()
         if self._slide is not None:
             self._slide.stop()
             self._slide.targetObject().move(0, 0)

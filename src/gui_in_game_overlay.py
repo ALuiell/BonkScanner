@@ -39,17 +39,20 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from app import config
 from app.deferred_config import request_config_save
+from app.game_settings_overlay import SavedGameSettingsReader
 from ui.localization import localization
 from app.map_marker_hotkeys import MapMarkerHotkeyController
 from app.map_marker_tracker import MapMarkerTracker
 from app.shutdown import ShutdownDeadline
 from core.map_markers import MapMarkerSnapshot
+from core.overlay_localization import overlay_text
 from infra.crash_journal import log_runtime_event
 from infra.map_marker_input import WindowsMapMarkerInput
 from projections.in_game import project_in_game_overlay
 from projections.in_game_html import (
     build_build_progression_overlay_html,
     build_event_timer_overlay_html,
+    build_game_settings_overlay_html,
     build_kps_overlay_html_from_values,
     build_luck_rarity_overlay_html_for_probabilities,
     build_item_cooldowns_overlay_html,
@@ -130,6 +133,7 @@ class InGameOverlay:
         schedule_idle: Callable[[Callable[[], None]], None],
         overlay_tab_active: Callable[[], bool] = lambda: True,
         rebind_hotkeys: Callable[[], None] = lambda: None,
+        game_setting_hotkeys: Callable[[], tuple[str, ...]] = lambda: (),
         can_run: Callable[[], bool] = lambda: True,
         log: Callable[..., None] = lambda *_args, **_kwargs: None,
         widget_settings_dialog: Callable[["InGameOverlay", QWidget | None], Any] = InGameWidgetSettingsDialog,
@@ -168,6 +172,8 @@ class InGameOverlay:
         # suite builds this component without an app.
         self._overlay_tab_active = overlay_tab_active
         self._rebind_hotkeys = rebind_hotkeys
+        self._game_setting_hotkeys = game_setting_hotkeys
+        self._saved_game_settings = SavedGameSettingsReader()
         self._can_run = can_run
         self._log = log
         self._widget_settings_dialog = widget_settings_dialog
@@ -227,6 +233,8 @@ class InGameOverlay:
         self.igo_stats_cb = None
         self.igo_event_timer_cb = None
         self.igo_item_cooldowns_cb = None
+        self.igo_game_settings_cb = None
+        self.igo_game_settings_show_hotkeys_cb = None
         self.igo_build_progression_cb = None
         self.igo_map_markers_cb = None
         self.igo_map_markers_scale_spin = None
@@ -1219,7 +1227,7 @@ class InGameOverlay:
             return False
 
         widgets = self.in_game_overlay_window.widgets
-        # The two status plaques, before the runtime snapshot is even read.
+        # Status plaques and saved game settings precede the runtime snapshot.
         #
         # They were on the 10 s tick, but neither reads game memory: `Scanner`
         # flips the instant the user starts or stops a scan, and `REC` flips
@@ -1468,8 +1476,7 @@ class InGameOverlay:
         )
 
     def _refresh_in_game_overlay_status_widgets(self) -> None:
-        """The Scanner and REC plaques, both driven by app state rather than by
-        a memory read, so they can be painted on every fast tick for free."""
+        """Refresh widgets that can work without a game snapshot."""
         if not self.in_game_overlay_window:
             return
         widgets = self.in_game_overlay_window.widgets
@@ -1484,6 +1491,21 @@ class InGameOverlay:
             widgets["recording"].set_text(
                 build_status_indicator_html("REC", bool(self._is_recording()), translator=localization().translator)
             )
+
+        game_settings = widget_cfg.get("game_settings", {})
+        if game_settings.get("enabled", False):
+            settings = self._saved_game_settings.read()
+            widget = widgets["game_settings"]
+            translator = localization().translator
+            metrics = widget.label.fontMetrics()
+            # Reserve the widest state even when all three rows currently say ON.
+            states = (overlay_text(translator, "ON"), overlay_text(translator, "OFF"), "—")
+            status_width = max(metrics.horizontalAdvance(state) for state in states) + 2
+            widget.set_text(build_game_settings_overlay_html(
+                settings.skip_chest, settings.auto_level, settings.particle_opacity,
+                hotkeys=self._game_setting_hotkeys() if game_settings.get("show_hotkeys", False) else (),
+                translator=translator, status_width=status_width,
+            ))
 
     def _refresh_in_game_overlay_luck_widget(self, projection=None) -> None:
         """`luck_rarity`, on the fast tick.
@@ -1628,6 +1650,8 @@ class InGameOverlay:
             widgets["weapon_tracker"]["layout"] = (
                 self.igo_weapon_tracker_layout_combo.currentData() or "compact"
             )
+        if getattr(self, "igo_game_settings_show_hotkeys_cb", None) is not None:
+            widgets["game_settings"]["show_hotkeys"] = self.igo_game_settings_show_hotkeys_cb.isChecked()
         if getattr(self, "igo_weapon_tracker_caps_cb", None) is not None:
             widgets["weapon_tracker"]["show_caps"] = (
                 self.igo_weapon_tracker_caps_cb.isChecked()
@@ -1802,6 +1826,7 @@ def build_in_game_overlay(app: Any) -> InGameOverlay:
         schedule_idle=lambda callback: app.after_idle(callback),
         overlay_tab_active=lambda: app._is_in_game_overlay_tab_active(),
         rebind_hotkeys=lambda: app._run_control.setup_hotkeys(),
+        game_setting_hotkeys=lambda: app._run_control.game_setting_hotkeys(),
         can_run=lambda: not getattr(app, "_is_shutting_down", False),
         log=lambda *args, **kwargs: app.log(*args, **kwargs),
         timer_factory=lambda: QTimer(app.window),

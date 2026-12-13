@@ -126,8 +126,14 @@ class AdaptiveRow(QLayout):
                 entries.append((item, w, h, gap))
             height = max((entry[2] for entry in entries), default=0)
             x = rect.x() + m.left()
+            # A flexible field may reach its maximum before using its share.
+            # Keep trailing actions at the right edge, including on wrapped rows.
+            remaining = width - sum(w + gap for _, w, _, gap in entries)
             for item, w, h, gap in entries:
                 x += gap
+                if remaining > 0 and item.alignment() & Qt.AlignRight:
+                    x += remaining
+                    remaining = 0
                 if apply:
                     item.setGeometry(QRect(x, y + (height - h) // 2, w, h))
                 x += w

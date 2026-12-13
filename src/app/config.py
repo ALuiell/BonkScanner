@@ -168,6 +168,7 @@ DEFAULT_IN_GAME_OVERLAY = {
         },
         "stats": {"enabled": False, "x": 10, "y": 130, "scale": 1.0, "selected_stats": ["Damage", "Difficulty", "XP Gain", "Luck"]},
         "event_timer": {"enabled": False, "x": 10, "y": 160, "scale": 1.0, "warning_seconds": 15},
+        "game_settings": {"enabled": False, "x": 10, "y": 260, "scale": 1.0, "show_hotkeys": False},
         "build_progression": {"enabled": False, "x": 10, "y": 190, "scale": 1.0, "max_rows": 5, "show_completed": False},
         "weapon_tracker": {
             "enabled": False,
@@ -1272,6 +1273,9 @@ def normalize_in_game_overlay_config(value):
                         300
                     )
                 )
+
+            if key == "game_settings":
+                widgets[key]["show_hotkeys"] = widgets[key].get("show_hotkeys") is True
 
             if key == "build_progression":
                 widgets[key]["max_rows"] = max(

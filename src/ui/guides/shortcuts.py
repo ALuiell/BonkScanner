@@ -8,15 +8,18 @@ from ui.shared import resource_path
 from .guide_locale import bind, message
 
 
-def guide_button(topic: str) -> QPushButton:
+def guide_button(topic: str, *, inline: bool = False) -> QPushButton:
     button = QPushButton()
-    button.setObjectName("iconBtn")
+    button.setObjectName("inlineGuideButton" if inline else "iconBtn")
     button.setProperty("guideTopic", topic)
     button.setAutoDefault(False)
     button.setCursor(Qt.PointingHandCursor)
     button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
     button.setIcon(QIcon(resource_path("media/tour_icon.svg")))
-    button.setIconSize(QSize(20, 20))
+    if inline:
+        button.setFixedSize(24, 24)
+    icon_size = 16 if inline else 20
+    button.setIconSize(QSize(icon_size, icon_size))
 
     def tooltip():
         if topic == "welcome":

@@ -64,6 +64,7 @@ IN_GAME_WIDGET_ROWS = (
     ("stats", "Stats", "igo_stats_cb"),
     ("event_timer", "Event timer", "igo_event_timer_cb"),
     ("item_cooldowns", "Item cooldowns", "igo_item_cooldowns_cb"),
+    ("game_settings", "Game settings", "igo_game_settings_cb"),
     ("build_progression", "Build Progression", "igo_build_progression_cb"),
     ("weapon_tracker", "Weapon Tracker", "igo_weapon_tracker_cb"),
 )
@@ -86,6 +87,7 @@ IGO_SCALE_SPIN_ATTRIBUTES = {
     "stats": "igo_stats_scale_spin",
     "event_timer": "igo_event_timer_scale_spin",
     "item_cooldowns": "igo_item_cooldowns_scale_spin",
+    "game_settings": "igo_game_settings_scale_spin",
     "build_progression": "igo_build_progression_scale_spin",
     "weapon_tracker": "igo_weapon_tracker_scale_spin",
 }
@@ -711,6 +713,16 @@ def _igo_widget_options(parent_mixin: Any, widget_id: str) -> QWidget | None:
         row.addWidget(parent_mixin.igo_stats_summary_label)
         row.addStretch(1)
         refresh_in_game_overlay_stats_summary(parent_mixin)
+        return holder
+
+    if widget_id == "game_settings":
+        holder, row = _options_row()
+        settings = config.IN_GAME_OVERLAY["widgets"]["game_settings"]
+        parent_mixin.igo_game_settings_show_hotkeys_cb = _build_checkbox(
+            "Show hotkeys", settings.get("show_hotkeys", False), parent_mixin._on_igo_settings_changed
+        )
+        row.addWidget(parent_mixin.igo_game_settings_show_hotkeys_cb)
+        row.addStretch(1)
         return holder
 
     if widget_id == "build_progression":

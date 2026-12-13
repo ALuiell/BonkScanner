@@ -21,6 +21,7 @@ from __future__ import annotations
 from ui import i18n as l10n
 
 import html
+import itertools
 import re
 import webbrowser
 from copy import deepcopy
@@ -46,7 +47,7 @@ from ui.dialogs.data_storage import DataStoragePage
 from ui.shared import (
     CollapsibleSection,
     CollapsibleSectionGroup,
-    PremiumFeatureBadge,
+    PremiumFeatureGroup,
     _clear_layout,
     _make_scroll_section,
     _read_bool,
@@ -1173,6 +1174,18 @@ _SETTINGS_FIELD_WIDTH = 130
 _SETTINGS_LABEL_WIDTH = 120
 
 
+def _hotkey_steps_overlap(first, second, allowed_codes: frozenset[int]) -> bool:
+    """Can the same key-down fire both bindings in the game window?"""
+    if not first or not second or not set(first[-1]).intersection(second[-1]):
+        return False
+
+    # Extra game keys are tolerated, while other modifiers must match.
+    def required_variants(step):
+        return {frozenset(keys) - allowed_codes for keys in itertools.product(*step[:-1])}
+
+    return not required_variants(first).isdisjoint(required_variants(second))
+
+
 def _settings_group_label(text: str) -> QLabel:
     label = l10n.localized(QLabel, l10n.transform(text, str.upper))
     label.setObjectName("sectionEyebrow")
@@ -1438,42 +1451,43 @@ class SettingsDialog(QDialog):
         )
 
         self._general_layout = layout
-        restart_layout.addWidget(_settings_group_label(l10n.tr('Game Integration')))
-        self.native_hook_enabled_var = l10n.localized(QCheckBox, l10n.tr('Enable background restart (Premium)'))
-        self.native_hook_enabled_var.setChecked(config.NATIVE_HOOK_ENABLED)
-        self.restart_premium_badge = PremiumFeatureBadge(
+        def guided_option(checkbox, topic):
+            guide = guide_button(topic, inline=True)
+            guide.clicked.connect(lambda: self.master.open_quick_guide(topic, owner=self))
+            row = QHBoxLayout()
+            row.setSpacing(7)
+            row.addWidget(checkbox, 0, Qt.AlignVCenter)
+            row.addWidget(guide, 0, Qt.AlignVCenter)
+            row.addStretch(1)
+            return row
+
+        restart_premium = PremiumFeatureGroup(
             has_access=False, open_support=lambda: self.show_page("support")
         )
+        self.restart_premium_badge = restart_premium.title_badge
+        premium_layout = QVBoxLayout(restart_premium)
+        premium_layout.setContentsMargins(14, 10, 14, 10)
+        premium_layout.setSpacing(6)
+        self.native_hook_enabled_var = l10n.localized(QCheckBox, l10n.tr('Background restart (Alt+Tab)'))
+        self.native_hook_enabled_var.setObjectName("PremiumFeatureCheck")
+        self.native_hook_enabled_var.setChecked(config.NATIVE_HOOK_ENABLED)
         self.native_hook_enabled_var.toggled.connect(self._refresh_restart_access)
-        native_restart_row = QHBoxLayout()
-        native_restart_row.addWidget(self.native_hook_enabled_var)
-        native_restart_row.addWidget(self.restart_premium_badge)
-        background_guide = guide_button("background")
-        background_guide.clicked.connect(lambda: self.master.open_quick_guide("background", owner=self))
-        native_restart_row.addWidget(background_guide)
-        native_restart_row.addStretch(1)
-        restart_layout.addLayout(native_restart_row)
+        premium_layout.addLayout(guided_option(self.native_hook_enabled_var, "background"))
         self.restart_access_notice = l10n.localized(
             QLabel, l10n.tr('Background restart is inactive without Premium. Your game setting hotkeys remain free.')
         )
         self.restart_access_notice.setObjectName("dialogHint")
         self.restart_access_notice.setWordWrap(True)
-        restart_layout.addWidget(self.restart_access_notice)
+        premium_layout.addWidget(self.restart_access_notice)
         self.native_hook_hotkeys_enabled_var = l10n.localized(QCheckBox, l10n.tr('Enable game setting hotkeys'))
         self.native_hook_hotkeys_enabled_var.setChecked(config.NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED)
         hotkeys_layout.addWidget(_settings_group_label(l10n.tr('Game setting hotkeys')))
-        game_hotkeys_row = QHBoxLayout()
-        game_hotkeys_row.addWidget(self.native_hook_hotkeys_enabled_var)
-        hotkeys_guide = guide_button("game_hotkeys")
-        hotkeys_guide.clicked.connect(lambda: self.master.open_quick_guide("game_hotkeys", owner=self))
-        game_hotkeys_row.addWidget(hotkeys_guide)
-        game_hotkeys_row.addStretch(1)
-        hotkeys_layout.addLayout(game_hotkeys_row)
+        hotkeys_layout.addLayout(guided_option(self.native_hook_hotkeys_enabled_var, "game_hotkeys"))
         self.integration_notices = []
         self.integration_recovery_buttons = []
         self.integration_stale_notices = []
         self.integration_restored_notices = []
-        for section in (restart_layout, hotkeys_layout):
+        for section in (premium_layout, hotkeys_layout):
             notice = l10n.localized(QLabel, l10n.tr('Game setting hotkeys and background restart are off for this session. Keyboard restart is available while MegaBonk is focused.'))
             notice.setObjectName("dialogHint")
             notice.setWordWrap(True)
@@ -1562,6 +1576,7 @@ class SettingsDialog(QDialog):
             l10n.tr('After the scanner finds a target, press the scan hotkey twice quickly in MegaBonk to reset the run and keep searching.'),
         )
         restart_layout.addWidget(self.force_reset_on_double_tap_var)
+        restart_layout.addWidget(restart_premium)
 
         self.reset_hold_duration_entry.valueChanged.connect(
             self._refresh_reset_timing_preview
@@ -1609,8 +1624,9 @@ class SettingsDialog(QDialog):
         self.cancel_btn = l10n.localized(QPushButton, l10n.tr('Cancel'))
         self.cancel_btn.clicked.connect(self.reject)
         bind_text(self.cancel_btn, "common.cancel")
-        dialog_footer(self, primary=self.save_btn, secondary=self.cancel_btn,
-                      leading=self.recommended_reset_btn)
+        footer = dialog_footer(self, primary=self.save_btn, secondary=self.cancel_btn,
+                               leading=self.recommended_reset_btn)
+        footer.setProperty("settingsActions", True)
         self.settings_tabs.currentChanged.connect(self._on_settings_tab_changed)
 
         for entry in (
@@ -2320,14 +2336,13 @@ class SettingsDialog(QDialog):
                 parsed = [keyboard.parse_hotkey(key) for key in all_keys]
                 if any(not key or len(steps) != 1 for key, steps in zip(toggle_keys, parsed[4:])):
                     raise ValueError(l10n.tr('Use a single valid key combination for each shortcut.'))
-                # Overlapping scan-code variants can fire both actions.
-                for index, steps in enumerate(parsed):
+                allowed_codes = frozenset(
+                    code for key in config.HOTKEY_GAME_KEY_WHITELIST
+                    for code in keyboard.key_to_scan_codes(key)
+                )
+                for index, steps in enumerate(parsed[4:], start=4):
                     for other in parsed[:index]:
-                        if index < 4 or len(steps) != 1 or len(other) != 1:
-                            continue
-                        if len(steps[0]) == len(other[0]) and all(
-                            any(set(a) & set(b) for b in other[0]) for a in steps[0]
-                        ):
+                        if any(_hotkey_steps_overlap(steps[0], previous, allowed_codes) for previous in other):
                             raise ValueError(l10n.tr('Each shortcut must use a different key combination.'))
             except (ValueError, KeyError) as exc:
                 QMessageBox.warning(self, l10n.tr('Invalid hotkeys'), str(exc))

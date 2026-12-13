@@ -147,6 +147,34 @@ def test_stable_readout_reserves_translated_live_envelope(qtbot, qapp, monkeypat
         service.changed.emit()
 
 
+def test_logs_toolbar_pins_actions_to_right_after_search_reaches_its_limit(qtbot):
+    from PySide6.QtWidgets import QScrollArea
+
+    view = LogView()
+    qtbot.addWidget(view)
+    view.resize(1600, 500)
+    view.show()
+    qtbot.wait(30)
+    bar = view.findChild(QScrollArea, "LogFilterViewport").widget()
+    copy, clear = bar.findChildren(QPushButton, "ghost")
+    actions = [view._target_gaps, view._autoscroll, copy, clear]
+
+    def check_group():
+        rects = [widget.rect().translated(widget.mapTo(bar, widget.rect().topLeft()))
+                 for widget in actions]
+        assert rects[-1].right() == bar.rect().right()
+        assert all(abs(rect.center().y() - rects[0].center().y()) <= 1 for rect in rects)
+        assert all(left.right() < right.left() for left, right in zip(rects, rects[1:]))
+        return rects[0]
+
+    first = check_group()
+    assert view._search_entry.width() == view._search_entry.maximumWidth()
+    assert first.left() > view._search_entry.geometry().right()
+    view.resize(bar.width() - first.left() + 80, 500)
+    qtbot.wait(30)
+    assert check_group().top() > view._search_entry.geometry().bottom()
+
+
 def test_logs_toolbar_remains_scrollable_at_extreme_height(qtbot):
     view = LogView()
     qtbot.addWidget(view)

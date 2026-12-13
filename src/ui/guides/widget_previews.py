@@ -261,20 +261,22 @@ def _integration_preview(topic: str) -> QWidget:
     layout.setContentsMargins(18, 16, 18, 16)
     layout.setSpacing(12)
     hotkeys = topic == "game_hotkeys"
-    option = "Enable game setting hotkeys" if hotkeys else "Enable background restart (Premium)"
+    option = "Enable game setting hotkeys" if hotkeys else "Background restart (Alt+Tab)"
     layout.addWidget(_label(lambda: ui(option), "#8ccaff" if hotkeys else "#c3abff", 15, True))
     layout.addWidget(_label(lambda: message("integration.confirm"), "#becbda", 13))
     if hotkeys:
         rows = (
-            (config.TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY, "Skip chest animation:"),
-            (config.TOGGLE_AUTO_SELECT_UPGRADES_HOTKEY, "Auto Level-Up:"),
-            (config.TOGGLE_PARTICLES_OPACITY_HOTKEY, "Particles opacity:"),
+            (lambda: config.TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY.upper(), "Skip chest animation:"),
+            (lambda: config.TOGGLE_AUTO_SELECT_UPGRADES_HOTKEY.upper(), "Auto Level-Up:"),
+            (lambda: config.TOGGLE_PARTICLES_OPACITY_HOTKEY.upper(), "Particles opacity:"),
         )
     else:
-        rows = ((config.HOTKEY.upper(), "background.start"), ("Alt+Tab", "background.switch"))
+        rows = ((lambda: config.HOTKEY.upper(), "background.start"), (lambda: "Alt+Tab", "background.switch"))
+    refresh_keys = []
     for key, label in rows:
         row = QHBoxLayout()
-        keycap = _label(key.upper() if hotkeys else key)
+        keycap = _label(key())
+        refresh_keys.append(lambda widget=keycap, value=key: widget.setText(value()))
         keycap.setTextFormat(Qt.PlainText)
         keycap.setAlignment(Qt.AlignCenter)
         keycap.setMinimumWidth(86)
@@ -292,6 +294,11 @@ def _integration_preview(topic: str) -> QWidget:
         layout.addLayout(row)
     if not hotkeys:
         layout.addWidget(_label(lambda: message("background.match"), "#84ddb6", 13, True))
+    def refresh_keycaps():
+        for refresh in refresh_keys:
+            refresh()
+
+    panel.refresh_keys = refresh_keycaps
     return panel
 
 

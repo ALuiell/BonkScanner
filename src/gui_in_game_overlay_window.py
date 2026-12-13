@@ -1235,6 +1235,7 @@ class InGameOverlayWindow(QWidget):
             "stats",
             "event_timer",
             "item_cooldowns",
+            "game_settings",
             "build_progression",
             "weapon_tracker",
         ):

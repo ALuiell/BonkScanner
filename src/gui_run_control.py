@@ -125,6 +125,7 @@ class RunControl:
 
         self.run_control_provider = None
         self._hotkey_manager = None
+        self._game_setting_keys: tuple[str, ...] = ()
         self._restart_permission: tuple[int | None, str] = (None, "unknown")
         self._game_window_cache: tuple[int, str, int] | None = None
         self.player_movement_guard_available = not bool(
@@ -145,6 +146,12 @@ class RunControl:
             and bool(getattr(config, "NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED", False))
             and not config.profile_read_only_reason()
         )
+
+    def game_setting_hotkeys(self) -> tuple[str, ...]:
+        """Expose the shortcut hints without starting Game Integration."""
+        if self._hotkey_manager is None or not self._game_setting_hotkeys_enabled():
+            return ()
+        return self._game_setting_keys
 
     def apply_run_control_mode(self, *, detach_hooks: bool = True) -> None:
         with self._provider_lock:
@@ -173,7 +180,7 @@ class RunControl:
             elif detach_hooks or (self._native_hook_loader is not None and not self._has_native_restart_access()):
                 try:
                     self._disconnect_native_hook()
-                except HookLoadError as exc:
+                except (HookLoadError, OSError) as exc:
                     self._log(f"[WAIT] Could not disconnect Game Integration: {exc}", tag="warning")
             if isinstance(self.run_control_provider, HookRunControlProvider):
                 self._log("[*] Background restart disabled. Keyboard restart selected.")
@@ -386,6 +393,7 @@ class RunControl:
                 and self.attached_game_process_id() == pid)
 
     def setup_hotkeys(self):
+        self._game_setting_keys = ()
         self._hotkey_generation += 1
         generation = self._hotkey_generation
         guard_enabled = bool(
@@ -423,14 +431,15 @@ class RunControl:
                     getattr(config, "IN_GAME_OVERLAY_EDIT_HOTKEY", "f9"),
                     self.hotkey_toggle_in_game_overlay_edit
                 ))
+            game_keys = []
             if self._game_setting_hotkeys_enabled():
-                bindings.extend(
-                    HotkeyBinding(
-                        getattr(config, setting, default),
+                for setting, default, action, label in GAME_SETTING_HOTKEYS:
+                    key = getattr(config, setting, default)
+                    game_keys.append(key)
+                    bindings.append(HotkeyBinding(
+                        key,
                         lambda action=action, label=label: self._start_game_setting_toggle(action, label, generation),
-                    )
-                    for setting, default, action, label in GAME_SETTING_HOTKEYS
-                )
+                    ))
             if guard_enabled:
                 bindings.extend(
                     HotkeyBinding(
@@ -442,6 +451,7 @@ class RunControl:
                 )
             manager.start(tuple(bindings))
             self._hotkey_manager = manager
+            self._game_setting_keys = tuple(game_keys)
             self.player_movement_guard_available = True
             if self._game_setting_hotkeys_enabled():
                 self._log("[*] Game setting hotkeys enabled for the active MegaBonk window.")

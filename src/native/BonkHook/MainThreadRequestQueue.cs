@@ -17,7 +17,7 @@ internal sealed class MainThreadRequestQueue(Func<bool> isReady)
         public GameRequestKind Kind { get; } = kind;
         public int Setting { get; } = setting;
         public bool Started { get; set; }
-        public int Result { get; set; }
+        public volatile int Result;
     }
 
     private readonly object _gate = new();
@@ -25,6 +25,7 @@ internal sealed class MainThreadRequestQueue(Func<bool> isReady)
 
     public uint Submit(GameRequestKind kind, int setting = 0, int timeoutMs = 1000)
     {
+        Request request;
         lock (_gate)
         {
             if (!isReady())
@@ -36,26 +37,36 @@ internal sealed class MainThreadRequestQueue(Func<bool> isReady)
                 return 121;
             }
 
-            var request = new Request(kind, setting);
+            request = new Request(kind, setting);
             Volatile.Write(ref _pending, request);
-            long deadline = Environment.TickCount64 + timeoutMs;
-            while (request.Result == 0)
-            {
-                long remaining = deadline - Environment.TickCount64;
-                if (remaining <= 0)
-                {
-                    // Unity may still be running a claimed request. Keep the
-                    // slot occupied and keep its eventual result private.
-                    if (request.Started)
-                    {
-                        return 123;
-                    }
-                    Volatile.Write(ref _pending, null);
-                    return 120;
-                }
-                Monitor.Wait(_gate, (int)remaining);
-            }
+        }
+
+        // Monitor.Wait retains wait handles on short-lived external callers
+        // in the shipped NativeAOT runtime. Only the submitting worker sleeps.
+        // Unity never waits here and the callback publishes a per-request result.
+        long deadline = Environment.TickCount64 + timeoutMs;
+        while (request.Result == 0 && Environment.TickCount64 < deadline)
+        {
+            Thread.Sleep(1);
+        }
+        if (request.Result != 0)
+        {
             return (uint)request.Result;
+        }
+        lock (_gate)
+        {
+            // Completion or cancellation can win the race with the timeout.
+            if (request.Result != 0)
+            {
+                return (uint)request.Result;
+            }
+            if (request.Started)
+            {
+                // Keep a claimed request in its slot until its callback ends.
+                return 123;
+            }
+            Volatile.Write(ref _pending, null);
+            return 120;
         }
     }
 
@@ -89,9 +100,8 @@ internal sealed class MainThreadRequestQueue(Func<bool> isReady)
         {
             lock (_gate)
             {
-                request.Result = result != 0 ? result : 139;
                 Volatile.Write(ref _pending, null);
-                Monitor.PulseAll(_gate);
+                request.Result = result != 0 ? result : 139;
             }
         }
         return true;
@@ -107,7 +117,6 @@ internal sealed class MainThreadRequestQueue(Func<bool> isReady)
             }
             _pending.Result = 100;
             Volatile.Write(ref _pending, null);
-            Monitor.PulseAll(_gate);
         }
     }
 }

@@ -69,3 +69,37 @@ queue.CancelQueued();
 Check(await canceled.WaitAsync(TimeSpan.FromSeconds(5)) == 100, "Disabling did not cancel the queued pause.");
 Check(!queue.RunNext((_, _) => 1), "Canceled pause reached the game callback.");
 Console.WriteLine("Native queue: unclaimed timeout, claimed timeout, busy response, isolated results, and cancel passed.");
+
+// Exercise the production queue with concurrent callers and a single simulated
+// game thread. Only "busy" means we can safely offer the same test job again.
+const int callers = 4;
+const int jobsPerCaller = 1000;
+var stress = new MainThreadRequestQueue(() => true);
+using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+var seen = new HashSet<int>();
+var clients = Enumerable.Range(0, callers).Select(id => Task.Factory.StartNew(() =>
+{
+    for (int n = 0; n < jobsPerCaller; n++)
+    {
+        int token = 1000 + id * jobsPerCaller + n;
+        uint result;
+        do
+        {
+            deadline.Token.ThrowIfCancellationRequested();
+            result = stress.Submit(GameRequestKind.ReadSetting, token, timeoutMs: 5000);
+            if (result == 121) Thread.Yield();
+        } while (result == 121);
+        Check(result == token, $"Request {token} received {result}.");
+    }
+}, deadline.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
+
+Task allClients = Task.WhenAll(clients);
+while (!allClients.IsCompleted)
+{
+    deadline.Token.ThrowIfCancellationRequested();
+    if (!stress.RunNext((_, token) => seen.Add(token) ? token : 139)) Thread.Yield();
+}
+await allClients;
+Check(seen.Count == callers * jobsPerCaller, "Unexpected callback count.");
+Check(!stress.RunNext((_, _) => 139), "Unexpected pending callback.");
+Console.WriteLine($"Native queue: {seen.Count} distinct requests across {callers} callers passed.");

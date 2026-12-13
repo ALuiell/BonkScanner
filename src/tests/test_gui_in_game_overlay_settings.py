@@ -97,6 +97,14 @@ class WeaponTrackerSettingsDialogTests(unittest.TestCase):
             [("weapon_tracker", "Weapon Tracker", "igo_weapon_tracker_cb")],
         )
 
+    def test_game_settings_has_a_regular_widget_row_and_scale(self) -> None:
+        rows = [row for row in IN_GAME_WIDGET_ROWS if row[0] == "game_settings"]
+        self.assertEqual(rows, [("game_settings", "Game settings", "igo_game_settings_cb")])
+        self.assertEqual(
+            IGO_SCALE_SPIN_ATTRIBUTES["game_settings"],
+            "igo_game_settings_scale_spin",
+        )
+
     def test_dialog_loads_only_six_independent_metrics(self) -> None:
         with patch.object(config, "IN_GAME_OVERLAY", self.overlay):
             dialog = WeaponTrackerSettingsDialog(self.parent)
@@ -241,6 +249,36 @@ class WeaponTrackerSettingsDialogTests(unittest.TestCase):
         finally:
             for holder in (luck, build, weapon):
                 holder.deleteLater()
+
+    def test_game_setting_key_labels_are_opt_in_and_saved_by_the_widget_row(self) -> None:
+        cfg = config.normalize_in_game_overlay_config({})
+        parent = self.parent
+        parent.igo_auto_start_cb = QCheckBox()
+        parent.igo_map_markers_cb = parent.igo_map_markers_scale_spin = None
+        parent._on_igo_settings_changed = lambda *_: InGameOverlay._on_igo_settings_changed(parent)
+        for widget_id, _, attribute in IN_GAME_WIDGET_ROWS:
+            control = QCheckBox()
+            control.setChecked(cfg["widgets"][widget_id]["enabled"])
+            setattr(parent, attribute, control)
+        with patch.object(config, "IN_GAME_OVERLAY", cfg), patch.object(config, "save_config") as save:
+            holder = _igo_widget_options(parent, "game_settings")
+            checkbox = parent.igo_game_settings_show_hotkeys_cb
+            self.assertIsInstance(checkbox, QCheckBox)
+            self.assertFalse(checkbox.isChecked())
+            save.assert_not_called()
+            checkbox.click()
+            save.assert_called_once_with(config.user_config)
+            self.assertEqual(parent.apply_in_game_overlay_settings_calls, 1)
+            saved = config.normalize_in_game_overlay_config(cfg)
+            self.assertTrue(saved["widgets"]["game_settings"]["show_hotkeys"])
+            self.assertFalse(saved["widgets"]["game_settings"]["enabled"])
+            holder.deleteLater()
+        with patch.object(config, "IN_GAME_OVERLAY", saved), patch.object(config, "save_config"):
+            holder = _igo_widget_options(parent, "game_settings")
+            self.assertTrue(parent.igo_game_settings_show_hotkeys_cb.isChecked())
+            parent.igo_game_settings_show_hotkeys_cb.click()
+            self.assertFalse(saved["widgets"]["game_settings"]["show_hotkeys"])
+            holder.deleteLater()
 
     def test_every_inline_options_row_keeps_checkboxes_as_final_group(self) -> None:
         self.parent._open_igo_widget_settings_dialog = MagicMock()

@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 
 
-CURRENT_VERSION = "3.1.4.1"
+CURRENT_VERSION = "3.1.5"
 _VERSION_RE = re.compile(r"^[vV]?(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?$")
 
 

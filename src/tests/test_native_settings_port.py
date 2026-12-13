@@ -35,6 +35,58 @@ def test_conflicting_toggle_rejected_before_save():
         save.assert_not_called()
 
 
+def test_toggle_conflicts_include_modified_and_sequence_triggers():
+    import keyboard
+
+    codes = {"f6": 64, "f7": 65, "f8": 66, "f9": 67,
+             "f10": 68, "f11": 87, "r": 19, "shift": 42, "ctrl": 29}
+
+    def parse(value):
+        return tuple(tuple((codes[key.strip()],) for key in step.split("+"))
+                     for step in value.split(","))
+
+    for changes in (
+        {"toggle_skip_chest_animation_hotkey_entry": FakeEntry("shift+f6")},
+        {"toggle_skip_chest_animation_hotkey_entry": FakeEntry("shift+f10")},
+        {"hotkey_entry": FakeEntry("f6,f11")},
+    ):
+        with (patch.object(keyboard, "parse_hotkey", side_effect=parse),
+              patch.object(config, "HOTKEY_GAME_KEY_WHITELIST", ["left shift"]),
+              patch.object(keyboard, "key_to_scan_codes", return_value=(42,)),
+              patch.object(config, "NATIVE_HOOK_ENABLED", False),
+              patch.object(config, "NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED", False),
+              patch("ui.dialogs.QMessageBox.warning") as warning,
+              patch.object(config, "save_settings_with_game_reset") as save):
+            assert SettingsDialog.save(dialog(**changes)) is False
+            warning.assert_called_once()
+            save.assert_not_called()
+
+
+def test_guide_cached_pages_refresh_configured_keys():
+    from PySide6.QtWidgets import QApplication, QLabel, QWidget
+    from ui.guides.guides import QuickGuide
+
+    app = QApplication.instance() or QApplication([])
+    owner = QWidget()
+    with (patch.object(config, "HOTKEY", "f6"),
+          patch.object(config, "TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY", "f11")):
+        guide = QuickGuide(owner, app=SimpleNamespace(), overlay_widgets=None, topic="game_hotkeys")
+        try:
+            guide.select("background")
+            config.HOTKEY = "ctrl+f12"
+            config.TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY = "shift+f7"
+            guide.select("game_hotkeys")
+            labels = guide._pages["game_hotkeys"].findChildren(QLabel)
+            assert "SHIFT+F7" in [label.text() for label in labels]
+            guide.select("background")
+            labels = guide._pages["background"].findChildren(QLabel)
+            assert "CTRL+F12" in [label.text() for label in labels]
+        finally:
+            guide.close()
+            owner.close()
+            app.processEvents()
+
+
 def test_only_background_restart_requires_premium_before_save():
     d = dialog(native_hook_enabled_var=FakeCheckbox(True))
     with (
@@ -120,6 +172,52 @@ def test_reused_dialog_tracks_restart_access_and_preserves_free_bindings():
             app.processEvents()
 
 
+def test_inline_guides_follow_their_checkboxes_and_open_while_restart_is_locked():
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication, QPushButton
+    from ui.shared import PremiumFeatureGroup, resource_path
+    from ui.styles import build_qt_app_stylesheet
+
+    app = QApplication.instance() or QApplication([])
+    owner = MagicMock()
+    owner.has_premium_feature.return_value = False
+    with patch.object(config, "NATIVE_HOOK_ENABLED", False), patch.object(config, "get_game_reset_time", return_value=None):
+        view = SettingsDialog(None, master=owner)
+        try:
+            view.setAttribute(Qt.WA_DontShowOnScreen)
+            view.setStyleSheet(build_qt_app_stylesheet(resource_path("media/checkmark.svg").replace("\\", "/")))
+            view.show()
+            for page, checkbox, topic in (
+                ("hotkeys", view.native_hook_hotkeys_enabled_var, "game_hotkeys"),
+                ("restart", view.native_hook_enabled_var, "background"),
+            ):
+                view.show_page(page)
+                app.processEvents()
+                guide, = [button for button in view.findChildren(QPushButton)
+                          if button.property("guideTopic") == topic]
+                assert guide.isVisible() and guide.isEnabled()
+                assert guide.toolTip() and guide.accessibleName()
+                assert guide.width() == guide.height() == 24
+                assert guide.parentWidget() is checkbox.parentWidget()
+                assert abs(guide.geometry().center().y() - checkbox.geometry().center().y()) <= 1
+                assert 0 < guide.x() - checkbox.geometry().right() <= 10
+                owner.open_quick_guide.reset_mock()
+                guide.click()
+                owner.open_quick_guide.assert_called_once_with(topic, owner=view)
+
+            group = view.restart_settings_page.findChild(PremiumFeatureGroup)
+            assert group.title_badge is view.restart_premium_badge
+            assert group.isAncestorOf(view.native_hook_enabled_var)
+            assert group.y() > view.force_reset_on_double_tap_var.geometry().bottom()
+            assert not view.native_hook_enabled_var.isEnabled()
+            assert "Premium" not in view.native_hook_enabled_var.text()
+            assert not view._general_settings_dirty
+        finally:
+            view.close()
+            view.deleteLater()
+            app.processEvents()
+
+
 def test_free_user_can_enable_and_rebind_game_hotkeys():
     from PySide6.QtWidgets import QApplication
 
@@ -144,10 +242,11 @@ def test_free_user_can_enable_and_rebind_game_hotkeys():
             assert view.save(close_dialog=False)
             assert config.NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED
             assert not config.NATIVE_HOOK_ENABLED
-            view.toggle_skip_chest_animation_hotkey_entry.setText("f12")
+            # Unlike left Shift, Ctrl is not an extra movement key by default.
+            view.toggle_skip_chest_animation_hotkey_entry.setText("ctrl+f6")
             assert view.save(close_dialog=False)
-            assert save.call_args.args[0]["TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY"] == "f12"
-            assert config.TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY == "f12"
+            assert save.call_args.args[0]["TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY"] == "ctrl+f6"
+            assert config.TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY == "ctrl+f6"
             assert owner.setup_hotkeys.call_count == 2
             confirm.assert_called_once()
             warning.assert_not_called()

@@ -313,6 +313,43 @@ _KPS_VALUE_KEYS = {
 }
 
 
+def build_game_settings_overlay_html(
+    skip_chest: bool | None,
+    auto_level: bool | None,
+    particle_opacity: float | None,
+    *,
+    hotkeys: tuple[str, ...] = (),
+    status_width: int | None = None,
+    translator: Translator | None = None,
+) -> str:
+    def text(source: str) -> str:
+        return escape(_msg(translator, source))
+
+    def flag(value: bool | None) -> tuple[str, str]:
+        if value is None:
+            return "#aebacc", "—"
+        return ("#19ed62", text("ON")) if value else ("#ff3838", text("OFF"))
+
+    rows = (
+        ("Skip Chest", skip_chest),
+        ("Auto Level", auto_level),
+        ("Effect Details", None if particle_opacity is None else particle_opacity > 0),
+    )
+    width = f" width='{status_width}'" if status_width is not None else ""
+    html = ["<table cellspacing='0' cellpadding='0'>"]
+    for index, (label, enabled) in enumerate(rows):
+        color, value = flag(enabled)
+        html.append("<tr>")
+        if hotkeys:
+            key = hotkeys[index] if index < len(hotkeys) else ""
+            html.append(f"<td style='color:#9bdcff'>{escape(str(key or '').upper())}&nbsp;&nbsp;</td>")
+        html.append(
+            f"<td style='color:white'>{text(label)}&nbsp;&nbsp;</td>"
+            f"<td{width} align='left' style='color:{color}'>{value}</td></tr>"
+        )
+    return "".join(html) + "</table>"
+
+
 def build_status_indicator_html(label: str, is_active: bool, *, translator: Translator | None = None) -> str:
     color = "#22c55e" if is_active else "#ef4444"
     return (

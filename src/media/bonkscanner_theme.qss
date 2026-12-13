@@ -861,6 +861,17 @@ QPushButton#iconBtn {
     border-radius: 8px; padding: 0; min-width: 36px; min-height: 36px;
 }
 QPushButton#iconBtn:hover { background-color: #243040; border-color: #3E82C6; color: #ffffff; }
+QPushButton#inlineGuideButton {
+    background: #1B2A39;
+    border: 1px solid #31475B;
+    border-radius: 6px;
+    padding: 0;
+}
+QPushButton#inlineGuideButton:hover, QPushButton#inlineGuideButton:focus {
+    background: #243D55;
+    border-color: #63ACED;
+}
+QPushButton#inlineGuideButton:pressed { background: #112130; }
 
 /* сворачивание левой панели « / » */
 /* Нижняя кнопка свёрнутой рейки: «+» в режиме Templates, карандаш в Scores.
@@ -2103,6 +2114,12 @@ QWidget#dialogHead, QWidget#dialogTitleRow, QWidget#dialogFooter { background: t
 /* Одинаковая минимальная ширина: иначе кнопка «OK» вдвое уже «Cancel» рядом,
    и пара читается как разные по весу. */
 QWidget#dialogFooter QPushButton { min-width: 96px; }
+/* Keep space for the localized recommended-values action on Restart. */
+QWidget#dialogFooter[settingsActions="true"] QPushButton {
+    min-width: 78px;
+    padding-left: 10px;
+    padding-right: 10px;
+}
 /* A transparent leading action should read from the same left edge as the
    dialog content. Centring it inside the footer's shared button width makes
    the label look detached even though the widget itself is already first. */
@@ -2138,7 +2155,7 @@ QFrame#mapMarkerBehaviorCard {
     border: 1px solid #1B222B;
     border-radius: 10px;
 }
-QGroupBox#mapMarkerPremiumGroup {
+QGroupBox#mapMarkerPremiumGroup, QGroupBox#PremiumFeatureGroup {
     background-color: #0B0F14;
     border: 1px solid #1B222B;
     border-radius: 10px;
@@ -2146,7 +2163,7 @@ QGroupBox#mapMarkerPremiumGroup {
     padding: 0px;
     font-size: 14px;
 }
-QGroupBox#mapMarkerPremiumGroup::title {
+QGroupBox#mapMarkerPremiumGroup::title, QGroupBox#PremiumFeatureGroup::title {
     subcontrol-origin: margin;
     subcontrol-position: top left;
     left: 14px;
@@ -2154,10 +2171,10 @@ QGroupBox#mapMarkerPremiumGroup::title {
     padding: 0px 4px 0px 22px;
     color: transparent;
 }
-QPushButton#PremiumFeatureBadge[mapPremiumTitle="true"],
-QPushButton#PremiumFeatureBadge[mapPremiumTitle="true"]:hover,
-QPushButton#PremiumFeatureBadge[mapPremiumTitle="true"]:pressed,
-QPushButton#PremiumFeatureBadge[mapPremiumTitle="true"]:focus {
+QPushButton#PremiumFeatureBadge[premiumGroupTitle="true"],
+QPushButton#PremiumFeatureBadge[premiumGroupTitle="true"]:hover,
+QPushButton#PremiumFeatureBadge[premiumGroupTitle="true"]:pressed,
+QPushButton#PremiumFeatureBadge[premiumGroupTitle="true"]:focus {
     background: transparent;
     border: none;
     border-radius: 0px;

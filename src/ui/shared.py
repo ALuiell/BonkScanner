@@ -29,12 +29,15 @@ from PySide6.QtGui import QCloseEvent, QColor, QIcon, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
+    QGroupBox,
     QLabel,
     QLayout,
     QMainWindow,
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QStyle,
+    QStyleOptionGroupBox,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -665,6 +668,43 @@ class PremiumFeatureBadge(QPushButton):
     def _on_clicked(self) -> None:
         if not self._has_access and callable(self._open_support):
             self._open_support()
+
+
+class PremiumFeatureGroup(QGroupBox):
+    """Use the native group-title gap for a transparent, clickable title."""
+
+    def __init__(self, *, has_access: bool, open_support):
+        super().__init__("Premium")
+        self.setObjectName("PremiumFeatureGroup")
+        self.title_badge = PremiumFeatureBadge(
+            has_access=has_access, open_support=open_support, parent=self,
+        )
+        self.title_badge.setProperty("premiumGroupTitle", True)
+        self.title_badge.setIconSize(QSize(15, 15))
+        self.title_badge.setFixedHeight(26)
+        self.title_badge.ensurePolished()
+        self.title_badge.adjustSize()
+        self.title_badge.move(14, 0)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        option = QStyleOptionGroupBox()
+        self.initStyleOption(option)
+        bounds = self.style().subControlRect(
+            QStyle.CC_GroupBox, option, QStyle.SC_GroupBoxLabel, self
+        )
+        # The native title only reserves the border gap. Give the visible
+        # title its own full size so neither the icon nor text can be
+        # clipped by the native label rectangle.
+        title_size = self.title_badge.sizeHint()
+        title_height = max(title_size.height(), self.title_badge.minimumHeight())
+        self.title_badge.setGeometry(
+            14,
+            max(0, bounds.center().y() - title_height // 2),
+            title_size.width(),
+            title_height,
+        )
+        self.title_badge.raise_()
 
 
 # The six accessors below each carried a second branch speaking tkinter --

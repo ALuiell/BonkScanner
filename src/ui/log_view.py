@@ -295,26 +295,29 @@ class LogView(QWidget):
         self._search_entry.setMaximumWidth(240)
         bar.addWidget(self._search_entry, 1)
 
-        bar.addStretch(1)
+        # Wrap the actions together whenever a row can hold the whole group.
+        actions = QWidget()
+        action_row = AdaptiveRow(actions, spacing=8)
 
         self._target_gaps = l10n.localized(QCheckBox, l10n.tr('Show target gaps'))
         self._target_gaps.setChecked(self._show_target_gaps_initial)
         self._target_gaps.toggled.connect(self._on_target_gaps_toggled)
-        bar.addWidget(self._target_gaps)
+        action_row.addWidget(self._target_gaps, alignment=Qt.AlignRight)
 
         self._autoscroll = l10n.localized(QCheckBox, l10n.tr('Auto-scroll'))
         self._autoscroll.setChecked(True)
-        bar.addWidget(self._autoscroll)
+        action_row.addWidget(self._autoscroll, alignment=Qt.AlignRight)
 
         copy_btn = l10n.localized(QPushButton, l10n.tr('Copy'))
         copy_btn.setObjectName("ghost")
         copy_btn.clicked.connect(self.copy_visible)
-        bar.addWidget(copy_btn)
+        action_row.addWidget(copy_btn, alignment=Qt.AlignRight)
 
         clear_btn = l10n.localized(QPushButton, l10n.tr('Clear'))
         clear_btn.setObjectName("ghost")
         clear_btn.clicked.connect(self.clear)
-        bar.addWidget(clear_btn)
+        action_row.addWidget(clear_btn, alignment=Qt.AlignRight)
+        bar.addWidget(actions, alignment=Qt.AlignRight)
         return bar
 
     # -- the scanner's port ---------------------------------------------------
