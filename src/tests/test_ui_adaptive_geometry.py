@@ -175,7 +175,13 @@ def test_logs_toolbar_pins_actions_to_right_after_search_reaches_its_limit(qtbot
     assert check_group().top() > view._search_entry.geometry().bottom()
 
 
-def test_logs_toolbar_remains_scrollable_at_extreme_height(qtbot):
+def test_logs_toolbar_remains_scrollable_at_extreme_height(qtbot, qapp, request):
+    from ui.styles import build_qt_app_stylesheet
+
+    # The styled scrollbar consumes enough width to keep the actions wrapped.
+    previous = qapp.styleSheet()
+    request.addfinalizer(lambda: qapp.setStyleSheet(previous))
+    qapp.setStyleSheet(build_qt_app_stylesheet("", theme="christmas"))
     view = LogView()
     qtbot.addWidget(view)
     # Model the width-constrained pane, not a standalone top-level window

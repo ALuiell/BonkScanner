@@ -160,6 +160,18 @@ class AdaptiveToolbarViewport(QScrollArea):
         policy.setHeightForWidth(True)
         self.setSizePolicy(policy)
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # A scrollbar left over from a narrow pane can itself force a second
+        # row. Let Qt retry at full width when both bars could disappear.
+        if (self.verticalScrollBarPolicy() == Qt.ScrollBarAsNeeded
+                and self.verticalScrollBar().maximum() and self.widget() is not None):
+            space = self.maximumViewportSize()
+            if (space.width() >= self.widget().minimumWidth()
+                    and self.heightForWidth(space.width()) <= space.height()):
+                self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+                self.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+
     def hasHeightForWidth(self):
         return True
 
