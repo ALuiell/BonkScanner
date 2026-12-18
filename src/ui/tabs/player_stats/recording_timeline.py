@@ -97,6 +97,7 @@ class RecordingTimelineView:
         self._requested_index: int | None = None
         self._syncing_slider = False
 
+        self._hotkey_hint = None
         self._record_btn = None
         self._timeline_label = None
         self._slider = None
@@ -136,6 +137,7 @@ class RecordingTimelineView:
         # stop without reaching for the mouse. Beside the control it is true in
         # every state.
         hotkey_hint = l10n.localized(QLabel, config.PLAYER_STATS_RECORD_HOTKEY.upper())
+        self._hotkey_hint = hotkey_hint
         hotkey_hint.setObjectName("hotkeyHint")
         self._timeline_label = l10n.localized(QLabel, l10n.tr('Live stats'))
         controls.addWidget(self._record_btn)
@@ -182,6 +184,8 @@ class RecordingTimelineView:
     # -- rendering ------------------------------------------------------------
 
     def refresh(self, *, update_slider: bool = True) -> None:
+        if self._hotkey_hint is not None:
+            self._hotkey_hint.setText(config.PLAYER_STATS_RECORD_HOTKEY.upper())
         recorder = self._recorder()
         snapshots = self._snapshots()
         snapshot_count = len(snapshots)

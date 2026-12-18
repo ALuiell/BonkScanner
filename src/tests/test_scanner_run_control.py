@@ -268,6 +268,54 @@ class RunControlTests(unittest.TestCase):
 
 
 class HotkeyRegistrationTests(unittest.TestCase):
+    def test_registration_errors_identify_fields_and_guard_failure(self):
+        class Manager:
+            def __init__(self, *_args, **_kwargs):
+                self.errors = [("bad shortcut", ValueError("invalid")), ("w", ValueError("unavailable"))]
+
+            def start(self, _bindings):
+                pass
+
+        control = build_run_control()
+        with patch.object(gui_run_control, "keyboard", FakeKeyboardModule()), \
+                patch.object(gui_run_control, "ModifierAwareHotkeyManager", Manager), \
+                patch.object(config, "HOTKEY", "bad shortcut"), \
+                patch.object(config, "STOP_SCANNING_ON_PLAYER_MOVEMENT", True):
+            control.setup_hotkeys()
+        self.assertFalse(control.player_movement_guard_available)
+        messages = str(control.calls["log"])
+        self.assertIn("Scan shortcut", messages)
+        self.assertIn("Player movement guard shortcut", messages)
+
+    def test_optional_shortcut_subsets_keep_other_actions_and_movement(self):
+        fields = ("HOTKEY", "PLAYER_STATS_RECORD_HOTKEY", "IN_GAME_OVERLAY_EDIT_HOTKEY",
+                  "TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY", "TOGGLE_AUTO_SELECT_UPGRADES_HOTKEY",
+                  "TOGGLE_PARTICLES_OPACITY_HOTKEY")
+        keys = ("f6", "f8", "f9", "f11", "f10", "f7")
+        for mask in range(64):
+            with self.subTest(mask=mask):
+                fake = FakeKeyboardModule()
+                overlay = Mock()
+                control = build_run_control(toggle_overlay_edit=overlay)
+                control.is_game_window_active = lambda _name: True
+                control._game_setting_hotkeys_enabled = lambda: True
+                control._start_game_setting_toggle = Mock()
+                values = {field: key if mask & (1 << i) else "" for i, (field, key) in enumerate(zip(fields, keys))}
+                values["STOP_SCANNING_ON_PLAYER_MOVEMENT"] = True
+                with patch.object(gui_run_control, "keyboard", fake), patch.multiple(config, **values):
+                    control.setup_hotkeys()
+                    self.assertTrue(control.player_movement_guard_available)
+                    self.assertEqual(control.game_setting_hotkeys(), tuple(values[field] for field in fields[3:]))
+                    hook = fake.hook_calls[0]
+                    for key in keys + ("w",):
+                        for event in ("down", "up"):
+                            hook(SimpleNamespace(scan_code=fake.key_to_scan_codes(key)[0], event_type=event))
+                    self.assertEqual(control.calls["toggle_scan"], bool(mask & 1))
+                    self.assertEqual(overlay.call_count, bool(mask & 4))
+                    self.assertEqual(control._start_game_setting_toggle.call_count, (mask >> 3).bit_count())
+                    self.assertTrue(control.calls["player_movement"])
+                    control.stop_hotkeys()
+
     def test_setup_hotkeys_registers_supported_hotkeys(self) -> None:
         fake_keyboard = FakeKeyboardModule()
         run_control = build_run_control()

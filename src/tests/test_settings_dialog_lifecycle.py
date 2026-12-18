@@ -286,9 +286,8 @@ class SettingsDialogLifecycleTests(unittest.TestCase):
             with self.subTest(page=page):
                 self.owner.open_settings_dialog(page=page)
                 dialog = self.owner._settings_dialog
-                new_hotkey = f"f{index + 10}"
-                dialog.hotkey_entry.setText(new_hotkey)
-                dialog.hotkey_entry.textEdited.emit(new_hotkey)
+                new_hotkey = f"ctrl+f{index + 1}"
+                dialog.hotkey_entry._apply(new_hotkey)
                 QApplication.processEvents()
 
                 with patch.object(
@@ -308,8 +307,7 @@ class SettingsDialogLifecycleTests(unittest.TestCase):
         self.owner.open_settings_dialog()
         dialog = self.owner._settings_dialog
         initial_hotkey = config.HOTKEY
-        dialog.hotkey_entry.setText("f7")
-        dialog.hotkey_entry.textEdited.emit("f7")
+        dialog.hotkey_entry._apply("f12")
         QApplication.processEvents()
 
         with patch.object(
@@ -322,7 +320,7 @@ class SettingsDialogLifecycleTests(unittest.TestCase):
         persist.assert_called_once()
         notice.assert_called_once()
         self.assertTrue(dialog.isVisible())
-        self.assertEqual(dialog.hotkey_entry.text(), "f7")
+        self.assertEqual(dialog.hotkey_entry.text(), "f12")
         self.assertEqual(config.HOTKEY, initial_hotkey)
         self.assertNotEqual(dialog.result(), QDialog.Accepted)
 
@@ -582,7 +580,7 @@ class SettingsDialogLifecycleTests(unittest.TestCase):
         dialog.show()
         QApplication.processEvents()
 
-        dialog.hotkey_entry.textEdited.emit("f7")
+        dialog.hotkey_entry._apply("f12")
         dialog.settings_tabs.setCurrentWidget(dialog.supporter_access_page)
         QApplication.processEvents()
 

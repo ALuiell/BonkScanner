@@ -220,27 +220,19 @@ class ModifierAwareHotkeyManagerTests(unittest.TestCase):
 
         self.assertEqual(calls, ["f9"])
 
-    def test_multi_step_hotkey_uses_keyboard_fallback(self) -> None:
-        keyboard = FakeKeyboard()
-        manager = ModifierAwareHotkeyManager(
-            keyboard,
-            allowed_game_keys=("w",),
-            is_game_window_active=lambda: True,
-        )
-        callback = lambda: None
-
-        manager.start((HotkeyBinding("f9,w", callback),))
-
-        self.assertEqual(keyboard.add_hotkey_calls, [("f9,w", callback)])
-        self.assertFalse(keyboard.fallback_release)
-        self.assertIsNone(keyboard.hook_callback)
-
-        manager.stop()
-        self.assertEqual(keyboard.fallback_remove_calls, 1)
-
-        manager.start((HotkeyBinding("f9,w", callback, fallback_trigger_on_release=True),))
-        self.assertTrue(keyboard.fallback_release)
-        manager.stop()
+    def test_multi_step_hotkey_shares_edge_detection_and_honors_release(self):
+        for release in (False, True):
+            keyboard, manager, calls = self.make_manager()
+            manager.start([HotkeyBinding("f9,w", lambda: calls.append("done"),
+                                         fallback_trigger_on_release=release)])
+            keyboard.emit("f9", "down")
+            keyboard.emit("f9", "up")
+            keyboard.emit("w", "down")
+            keyboard.emit("w", "down")
+            self.assertEqual(len(calls), int(not release))
+            keyboard.emit("w", "up")
+            self.assertEqual(calls, ["done"])
+            manager.stop()
 
     def test_stop_removes_only_the_owned_hook(self) -> None:
         keyboard, manager, _calls = self.make_manager()

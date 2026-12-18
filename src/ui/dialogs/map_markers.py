@@ -132,6 +132,8 @@ class InputBindingRecorder(QPushButton):
     def start_recording(self) -> None:
         if self._recording:
             return
+        from core.shortcut_state import begin_capture
+        begin_capture()
         self._recording = True
         self.setProperty("recording", True)
         self._set_message("Press a key or mouse button…")
@@ -149,6 +151,9 @@ class InputBindingRecorder(QPushButton):
         self.grabMouse()
 
     def _finish_recording(self) -> None:
+        if self._recording:
+            from core.shortcut_state import end_capture
+            end_capture()
         self._recording = False
         self.setProperty("recording", False)
         if QWidget.keyboardGrabber() is self:

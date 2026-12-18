@@ -22,6 +22,9 @@ from PySide6.QtWidgets import (
 )
 
 from app import config
+from ui.i18n import tr
+from ui.shortcut_recorder import ShortcutRecorder
+from ui.shortcut_settings import SHORTCUT_KEYS, confirm_transfer
 from ui.localization import localization
 from core.luck_rarity import LUCK_RARITY_MODEL_ATTRIBUTION
 from core.stats.weapon_tracker import (
@@ -316,8 +319,9 @@ def _build_igo_layout_card(parent_mixin: Any, column) -> None:
     hotkey_layout = QHBoxLayout(hotkey_row)
     hotkey_layout.setContentsMargins(0, 0, 0, 0)
     hotkey_layout.setSpacing(8)
-    parent_mixin.igo_hotkey_entry = QLineEdit(hotkey_row)
-    parent_mixin.igo_hotkey_entry.setMaximumWidth(90)
+    parent_mixin.igo_hotkey_entry = ShortcutRecorder(parent=hotkey_row)
+    parent_mixin.igo_hotkey_entry.accept_change = lambda value: _accept_overlay_shortcut(parent_mixin, value)
+    parent_mixin.igo_hotkey_entry.setMinimumWidth(180)
     parent_mixin.igo_hotkey_entry.editingFinished.connect(
         lambda: _save_in_game_overlay_hotkey(parent_mixin)
     )
@@ -829,7 +833,7 @@ def refresh_weapon_tracker_settings_summary(parent_mixin: Any) -> None:
 
 
 def in_game_overlay_hotkey_text() -> str:
-    return str(getattr(config, "IN_GAME_OVERLAY_EDIT_HOTKEY", "f9") or "f9").upper()
+    return str(getattr(config, "IN_GAME_OVERLAY_EDIT_HOTKEY", "f9")).upper()
 
 
 def refresh_in_game_overlay_hotkey_ui(parent_mixin: Any) -> None:
@@ -846,11 +850,23 @@ def refresh_in_game_overlay_hotkey_ui(parent_mixin: Any) -> None:
         entry.setText(hotkey)
         entry.blockSignals(False)
     tip = getattr(parent_mixin, "igo_tip_label", None)
-    if tip is not None:
+    if tip is not None and not hotkey:
+        tip.setText(str(tr("Not assigned")))
+    elif tip is not None:
         tip.setText(
             ot("Press <b>{hotkey}</b> to enter layout mode. Drag the widgets over "
                "the game, then press <b>{hotkey}</b> or <b>Esc</b> to save and exit.", hotkey=hotkey)
         )
+
+
+def _accept_overlay_shortcut(parent_mixin: Any, value: str) -> bool:
+    others = [(label, key, str(getattr(config, key, ""))) for label, key in SHORTCUT_KEYS
+              if key != "IN_GAME_OVERLAY_EDIT_HOTKEY"]
+    conflicts = confirm_transfer(parent_mixin.igo_hotkey_entry, "Overlay layout", value, others)
+    if conflicts is None:
+        return False
+    parent_mixin._igo_shortcut_conflicts = conflicts
+    return True
 
 
 def _save_in_game_overlay_hotkey(parent_mixin: Any) -> None:
@@ -858,15 +874,21 @@ def _save_in_game_overlay_hotkey(parent_mixin: Any) -> None:
     if entry is None:
         return
     hotkey = entry.text().strip().lower()
-    current = str(getattr(config, "IN_GAME_OVERLAY_EDIT_HOTKEY", "f9") or "f9").lower()
-    if not hotkey or hotkey == current:
-        # An empty field would unbind the only way into layout mode. Put the
-        # current value back rather than saving nothing.
+    current = str(getattr(config, "IN_GAME_OVERLAY_EDIT_HOTKEY", "f9")).lower()
+    if hotkey == current:
+        parent_mixin._igo_shortcut_conflicts = []
         refresh_in_game_overlay_hotkey_ui(parent_mixin)
         return
-    config.IN_GAME_OVERLAY_EDIT_HOTKEY = hotkey
-    config.user_config["IN_GAME_OVERLAY_EDIT_HOTKEY"] = hotkey
-    config.save_config(config.user_config)
+    conflicts = getattr(parent_mixin, "_igo_shortcut_conflicts", [])
+    updates = {key: "" for key in conflicts}
+    updates["IN_GAME_OVERLAY_EDIT_HOTKEY"] = hotkey
+    result = config.update_config(lambda candidate: candidate.update(updates))
+    parent_mixin._igo_shortcut_conflicts = []
+    if not result.success:
+        refresh_in_game_overlay_hotkey_ui(parent_mixin)
+        return
+    for key, value in updates.items():
+        setattr(config, key, value)
     # Rebinding is not optional: `setup_hotkeys` tears the previous manager down
     # and builds a new one, and without it the saved key does nothing until the
     # app restarts -- with the tip already telling the user to press it.

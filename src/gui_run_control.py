@@ -419,12 +419,12 @@ class RunControl:
             )
             bindings = [
                 HotkeyBinding(
-                    config.HOTKEY,
+                    getattr(config, "HOTKEY", ""),
                     self.hotkey_toggle_scanning,
                     # The keyboard package can repeat a sequence's last key-down.
                     fallback_trigger_on_release=config.user_config.get("FORCE_RESET_ON_DOUBLE_TAP") is True,
                 ),
-                HotkeyBinding(config.PLAYER_STATS_RECORD_HOTKEY, self.hotkey_toggle_player_stats_recording),
+                HotkeyBinding(getattr(config, "PLAYER_STATS_RECORD_HOTKEY", ""), self.hotkey_toggle_player_stats_recording),
             ]
             if self._toggle_overlay_edit is not None:
                 bindings.append(HotkeyBinding(
@@ -435,7 +435,7 @@ class RunControl:
             if self._game_setting_hotkeys_enabled():
                 for setting, default, action, label in GAME_SETTING_HOTKEYS:
                     key = getattr(config, setting, default)
-                    game_keys.append(key)
+                    game_keys.append(key.strip() if isinstance(key, str) else "")
                     bindings.append(HotkeyBinding(
                         key,
                         lambda action=action, label=label: self._start_game_setting_toggle(action, label, generation),
@@ -451,9 +451,26 @@ class RunControl:
                 )
             manager.start(tuple(bindings))
             self._hotkey_manager = manager
-            self._game_setting_keys = tuple(game_keys)
-            self.player_movement_guard_available = True
-            if self._game_setting_hotkeys_enabled():
+            errors = getattr(manager, "errors", ())
+            failed = {key for key, _ in errors}
+            self._game_setting_keys = tuple(key if key and key not in failed else "" for key in game_keys)
+            fields = [
+                ("Scan", getattr(config, "HOTKEY", "")),
+                ("Record", getattr(config, "PLAYER_STATS_RECORD_HOTKEY", "")),
+            ]
+            if self._toggle_overlay_edit is not None:
+                fields.append(("Overlay layout", getattr(config, "IN_GAME_OVERLAY_EDIT_HOTKEY", "f9")))
+            fields.extend((label, key) for (_, _, _, label), key in zip(GAME_SETTING_HOTKEYS, game_keys))
+            for hotkey, error in errors:
+                names = [name for name, value in fields if str(value) == str(hotkey)]
+                if guard_enabled and hotkey in PLAYER_MOVEMENT_KEYS:
+                    names.append("Player movement guard")
+                label = ", ".join(names) or "Unknown"
+                self._log(f"[WAIT] Could not register {label} shortcut {hotkey!r}: {error}", tag="warning")
+            self.player_movement_guard_available = not guard_enabled or not any(
+                hotkey in PLAYER_MOVEMENT_KEYS for hotkey, _ in errors
+            )
+            if any(self._game_setting_keys):
                 self._log("[*] Game setting hotkeys enabled for the active MegaBonk window.")
         except Exception as exc:
             self.player_movement_guard_available = not guard_enabled

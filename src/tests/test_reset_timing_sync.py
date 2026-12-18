@@ -82,15 +82,14 @@ class ResetTimingSyncTests(unittest.TestCase):
     def test_save_from_support_keeps_edits_from_general_and_restart(self):
         dialog = self.make_dialog()
         original_game = self.game_path.read_bytes()
-        dialog.hotkey_entry.setText("f10")
-        dialog.hotkey_entry.textEdited.emit("f10")
+        dialog.hotkey_entry._apply("f12")
         dialog.show_page("restart")
         dialog.reset_hold_safety_margin_entry.setValue(0.07)
         dialog.show_page("support")
         self.assertEqual(dialog.save_btn.text(), "Save changes")
         dialog._on_primary_action()
         saved = json.loads(self.scanner_path.read_text())
-        self.assertEqual(saved["HOTKEY"], "f10")
+        self.assertEqual(saved["HOTKEY"], "f12")
         self.assertEqual(saved["RESET_HOLD_DURATION"], 0.27)
         self.assertEqual(saved["RESET_HOLD_SAFETY_MARGIN"], 0.07)
         self.assertEqual(self.game_path.read_bytes(), original_game)
@@ -144,7 +143,7 @@ class ResetTimingSyncTests(unittest.TestCase):
     def test_cancel_and_reload_discard_edits_from_both_editable_pages(self):
         dialog = self.make_dialog()
         original = self.scanner_path.read_bytes(), self.game_path.read_bytes()
-        dialog.hotkey_entry.setText("f10")
+        dialog.hotkey_entry.setText("f12")
         dialog.show_page("restart")
         dialog.reset_hold_safety_margin_entry.setValue(0.07)
         dialog.reject()
@@ -201,10 +200,10 @@ class ResetTimingSyncTests(unittest.TestCase):
         dialog = self.make_dialog()
         original = self.scanner_path.read_bytes(), self.game_path.read_bytes()
         dialog.reset_hold_duration_entry.setValue(0.15)
-        dialog.hotkey_entry.setText("f10")
+        dialog.hotkey_entry.setText("f12")
         self.running = True
         self.assertFalse(dialog.save(close_dialog=False))
-        self.assertEqual(dialog.hotkey_entry.text(), "f10")
+        self.assertEqual(dialog.hotkey_entry.text(), "f12")
         self.assertEqual(dialog.reset_hold_duration_entry.value(), 0.15)
         self.assertEqual((self.scanner_path.read_bytes(), self.game_path.read_bytes()), original)
         self.assertEqual(dialog.reset_timing_status_label.property("tone"), "warning")
@@ -217,10 +216,10 @@ class ResetTimingSyncTests(unittest.TestCase):
         self.assertFalse(dialog.save(close_dialog=False))
         self.assertEqual(self.scanner_path.read_bytes(), original)
         dialog.reset_hold_duration_entry.setValue(0.25)
-        dialog.hotkey_entry.setText("f10")
+        dialog.hotkey_entry.setText("f12")
         self.notice.reset_mock()
         self.assertTrue(dialog.save(close_dialog=False))
-        self.assertEqual(json.loads(self.scanner_path.read_text())["HOTKEY"], "f10")
+        self.assertEqual(json.loads(self.scanner_path.read_text())["HOTKEY"], "f12")
         self.assertEqual(self.game_path.read_text(), "invalid JSON")
         self.notice.assert_not_called()
 
@@ -399,11 +398,10 @@ class ResetTimingSyncTests(unittest.TestCase):
     def test_recommendations_preserve_general_draft_and_other_game_keys(self):
         dialog = self.make_dialog()
         old_hotkey = config.HOTKEY
-        dialog.hotkey_entry.setText("f10")
-        dialog.hotkey_entry.textEdited.emit("f10")
+        dialog.hotkey_entry._apply("f12")
         with patch("ui.dialogs.ask_app_confirmation", return_value=True):
             dialog._apply_recommended_reset_timing()
-        self.assertEqual(dialog.hotkey_entry.text(), "f10")
+        self.assertEqual(dialog.hotkey_entry.text(), "f12")
         self.assertEqual(config.HOTKEY, old_hotkey)
         saved = json.loads(self.scanner_path.read_text())
         self.assertEqual(saved["HOTKEY"], old_hotkey)
@@ -413,7 +411,7 @@ class ResetTimingSyncTests(unittest.TestCase):
         self.assertEqual(game["cfGameSettings"], {"quick_reset_time": 0.01, "other_setting": True})
         self.assertEqual(game["unrelated"], [1, 2, 3])
         self.assertTrue(dialog.save(close_dialog=False))
-        self.assertEqual(json.loads(self.scanner_path.read_text())["HOTKEY"], "f10")
+        self.assertEqual(json.loads(self.scanner_path.read_text())["HOTKEY"], "f12")
 
     def test_recommendations_cancel_and_running_game_do_not_write(self):
         dialog = self.make_dialog()
@@ -480,8 +478,7 @@ class ResetTimingSyncTests(unittest.TestCase):
         self.assertTrue(dialog.reset_timing_hint.isVisible())
         self.assertFalse(dialog.reset_timing_status_label.isVisible())
         self.assertFalse(dialog.reset_hold_safety_margin_entry.isVisible())
-        dialog.hotkey_entry.setText("f10")
-        dialog.hotkey_entry.textEdited.emit("f10")
+        dialog.hotkey_entry._apply("f12")
         self.assertTrue(dialog.reset_timing_hint.isVisible())
         self.assertFalse(dialog.reset_timing_status_label.isVisible())
         self.assertTrue(dialog.save(close_dialog=False))
@@ -512,8 +509,7 @@ class ResetTimingSyncTests(unittest.TestCase):
         dialog.reset_hold_duration_entry.setValue(0.35)
         self.assertTrue(dialog.save(close_dialog=False))
         self.assertEqual(dialog.reset_timing_status_label.text(), "✓  Saved.")
-        dialog.hotkey_entry.setText("f10")
-        dialog.hotkey_entry.textEdited.emit("f10")
+        dialog.hotkey_entry._apply("f12")
         self.assertEqual(dialog.reset_timing_status_label.text(), "")
 
 

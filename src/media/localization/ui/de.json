@@ -1383,5 +1383,21 @@
   "app.3d362eaa187ae57c": "Deine Unterstützung hilft BonkScanner zu wachsen. Danke, dass du dabei bist.",
   "app.4b5daf3a19c582fb": "Dank dir geht es weiter!",
   "app.6f6ffda715f5ffa3": "Du bist eine Legende!",
-  "app.d6ac7f01ae44f8ed": "Weihnachtsbeleuchtung animieren"
+  "app.d6ac7f01ae44f8ed": "Weihnachtsbeleuchtung animieren",
+  "app.8cb3da9c49a18274": "Tastenkombination aufnehmen",
+  "app.b22b0b3873a155de": "Tastenkombination löschen",
+  "app.22b2c2cc674c4246": "Zum Aufnehmen klicken; zum Beenden auf Fertig klicken. Escape bricht ab.",
+  "app.025136485cfd05f8": "Fertig:",
+  "app.2a2a64d066b63e4c": "Taste nicht unterstützt — andere Eingabe versuchen",
+  "app.63b5f44c3eb7e0d8": "Standard-Tastenkombinationen wiederherstellen",
+  "app.56d555a969dcf8e4": "Ungültige Tastenkombination",
+  "app.3b8f597b112ecb3a": "Diese Tastenkombination wird nicht unterstützt.",
+  "app.081f6eeb5260d275": "Tastenkombination bereits zugewiesen",
+  "app.a4b562c08922a959": "Diese Tastenkombination {target} zuweisen und aus {sources} entfernen?",
+  "app.13075c2336114cd6": "Nicht zugewiesen",
+  "app.ea1c510d1ddb7264": "Scannen",
+  "app.eb7fb5b7cd1d5105": "Overlay-Anordnung",
+  "app.6d5127846ed90796": "Truhenanimation überspringen",
+  "app.dc2556ecb1c6201f": "Automatischer Stufenaufstieg",
+  "app.4c5ec2b9ed59036c": "Partikeldeckkraft"
 }

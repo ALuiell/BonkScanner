@@ -1151,7 +1151,7 @@ class GuiRunControlTests(unittest.TestCase):
         vod_capture(master).player_stats_auto_recording_suppressed = True
         accepted: list[bool] = []
         dialog = types.SimpleNamespace(
-            hotkey_entry=FakeEntry("f7"),
+            hotkey_entry=FakeEntry("f12"),
             reset_hotkey_entry=FakeEntry("r"),
             record_hotkey_entry=FakeEntry("f8"),
             auto_start_recording_var=FakeCheckbox(True),
@@ -1278,7 +1278,7 @@ class GuiRunControlTests(unittest.TestCase):
         master.is_game_running = lambda: True
         accepted: list[bool] = []
         dialog = types.SimpleNamespace(
-            hotkey_entry=FakeEntry("f7"),
+            hotkey_entry=FakeEntry("f12"),
             reset_hotkey_entry=FakeEntry("r"),
             record_hotkey_entry=FakeEntry("f8"),
             auto_start_recording_var=FakeCheckbox(False),
@@ -1321,7 +1321,7 @@ class GuiRunControlTests(unittest.TestCase):
         master.is_game_running = lambda: True
         accepted: list[bool] = []
         dialog = types.SimpleNamespace(
-            hotkey_entry=FakeEntry("f7"),
+            hotkey_entry=FakeEntry("f12"),
             reset_hotkey_entry=FakeEntry("r"),
             record_hotkey_entry=FakeEntry("f8"),
             auto_start_recording_var=FakeCheckbox(False),
@@ -1362,7 +1362,7 @@ class GuiRunControlTests(unittest.TestCase):
         master.is_game_running = lambda: False
         accepted: list[bool] = []
         dialog = types.SimpleNamespace(
-            hotkey_entry=FakeEntry("f7"),
+            hotkey_entry=FakeEntry("f12"),
             reset_hotkey_entry=FakeEntry("r"),
             record_hotkey_entry=FakeEntry("f8"),
             auto_start_recording_var=FakeCheckbox(False),
@@ -1480,7 +1480,7 @@ class GuiRunControlTests(unittest.TestCase):
         original_user_config = deepcopy(config.user_config)
         accepted: list[bool] = []
         dialog = types.SimpleNamespace(
-            hotkey_entry=FakeEntry("f7"),
+            hotkey_entry=FakeEntry("f12"),
             reset_hotkey_entry=FakeEntry("r"),
             record_hotkey_entry=FakeEntry("f8"),
             auto_start_recording_var=FakeCheckbox(False),

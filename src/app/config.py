@@ -1688,17 +1688,23 @@ def reset_hold_duration_notice(raised_from: float | None) -> str | None:
     )
 
 
+def _shortcut_value(name, default):
+    # Missing settings come from older profiles. Explicit blanks stay unassigned.
+    value = user_config.get(name, default)
+    return value.strip() if isinstance(value, str) else ""
+
+
 NATIVE_HOOK_ENABLED = user_config.get("NATIVE_HOOK_ENABLED") is True
 NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED = user_config.get("NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED") is True
-TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY = user_config.get("TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY", "f11")
-TOGGLE_AUTO_SELECT_UPGRADES_HOTKEY = user_config.get("TOGGLE_AUTO_SELECT_UPGRADES_HOTKEY", "f10")
-TOGGLE_PARTICLES_OPACITY_HOTKEY = user_config.get("TOGGLE_PARTICLES_OPACITY_HOTKEY", "f7")
-HOTKEY = user_config.get("HOTKEY", "f6")
+TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY = _shortcut_value("TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY", "f11")
+TOGGLE_AUTO_SELECT_UPGRADES_HOTKEY = _shortcut_value("TOGGLE_AUTO_SELECT_UPGRADES_HOTKEY", "f10")
+TOGGLE_PARTICLES_OPACITY_HOTKEY = _shortcut_value("TOGGLE_PARTICLES_OPACITY_HOTKEY", "f7")
+HOTKEY = _shortcut_value("HOTKEY", "f6")
 HOTKEY_GAME_KEY_WHITELIST = normalize_hotkey_game_key_whitelist(
     user_config.get("HOTKEY_GAME_KEY_WHITELIST", DEFAULT_HOTKEY_GAME_KEY_WHITELIST)
 )
-PLAYER_STATS_RECORD_HOTKEY = user_config.get("PLAYER_STATS_RECORD_HOTKEY", "f8")
-IN_GAME_OVERLAY_EDIT_HOTKEY = user_config.get("IN_GAME_OVERLAY_EDIT_HOTKEY", "f9")
+PLAYER_STATS_RECORD_HOTKEY = _shortcut_value("PLAYER_STATS_RECORD_HOTKEY", "f8")
+IN_GAME_OVERLAY_EDIT_HOTKEY = _shortcut_value("IN_GAME_OVERLAY_EDIT_HOTKEY", "f9")
 DEFAULT_PLAYER_STATS_RECORD_INTERVAL_SECONDS = 30
 
 
@@ -1741,7 +1747,7 @@ STOP_SCANNING_ON_PLAYER_MOVEMENT = resolve_stop_scanning_on_player_movement(
 )
 LEFT_RAIL_COLLAPSED = bool(user_config.get("LEFT_RAIL_COLLAPSED", False))
 MENU_HOTKEY = user_config.get("MENU_HOTKEY", "home")
-RESET_HOTKEY = user_config.get("RESET_HOTKEY", "r")
+RESET_HOTKEY = _shortcut_value("RESET_HOTKEY", "r")
 PROCESS_NAME = user_config.get("PROCESS_NAME", "Megabonk.exe")
 TOTAL_REROLLS = coerce_nonnegative_int(user_config.get("TOTAL_REROLLS", 0))
 MERCHANT_ANALYTICS_ENABLED = bool(user_config.get("MERCHANT_ANALYTICS_ENABLED", False))
@@ -1970,15 +1976,15 @@ def _apply_loaded_config(loaded: dict, *, config_existed: bool) -> None:
 
     NATIVE_HOOK_ENABLED = user_config.get("NATIVE_HOOK_ENABLED") is True
     NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED = user_config.get("NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED") is True
-    TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY = user_config.get("TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY", "f11")
-    TOGGLE_AUTO_SELECT_UPGRADES_HOTKEY = user_config.get("TOGGLE_AUTO_SELECT_UPGRADES_HOTKEY", "f10")
-    TOGGLE_PARTICLES_OPACITY_HOTKEY = user_config.get("TOGGLE_PARTICLES_OPACITY_HOTKEY", "f7")
-    HOTKEY = user_config.get("HOTKEY", "f6")
+    TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY = _shortcut_value("TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY", "f11")
+    TOGGLE_AUTO_SELECT_UPGRADES_HOTKEY = _shortcut_value("TOGGLE_AUTO_SELECT_UPGRADES_HOTKEY", "f10")
+    TOGGLE_PARTICLES_OPACITY_HOTKEY = _shortcut_value("TOGGLE_PARTICLES_OPACITY_HOTKEY", "f7")
+    HOTKEY = _shortcut_value("HOTKEY", "f6")
     HOTKEY_GAME_KEY_WHITELIST = normalize_hotkey_game_key_whitelist(
         user_config.get("HOTKEY_GAME_KEY_WHITELIST", DEFAULT_HOTKEY_GAME_KEY_WHITELIST)
     )
-    PLAYER_STATS_RECORD_HOTKEY = user_config.get("PLAYER_STATS_RECORD_HOTKEY", "f8")
-    IN_GAME_OVERLAY_EDIT_HOTKEY = user_config.get("IN_GAME_OVERLAY_EDIT_HOTKEY", "f9")
+    PLAYER_STATS_RECORD_HOTKEY = _shortcut_value("PLAYER_STATS_RECORD_HOTKEY", "f8")
+    IN_GAME_OVERLAY_EDIT_HOTKEY = _shortcut_value("IN_GAME_OVERLAY_EDIT_HOTKEY", "f9")
     PLAYER_STATS_RECORD_INTERVAL_SECONDS = resolve_player_stats_record_interval_seconds(
         user_config
     )
@@ -1992,7 +1998,7 @@ def _apply_loaded_config(loaded: dict, *, config_existed: bool) -> None:
     )
     LEFT_RAIL_COLLAPSED = bool(user_config.get("LEFT_RAIL_COLLAPSED", False))
     MENU_HOTKEY = user_config.get("MENU_HOTKEY", "home")
-    RESET_HOTKEY = user_config.get("RESET_HOTKEY", "r")
+    RESET_HOTKEY = _shortcut_value("RESET_HOTKEY", "r")
     PROCESS_NAME = user_config.get("PROCESS_NAME", "Megabonk.exe")
     TOTAL_REROLLS = coerce_nonnegative_int(user_config.get("TOTAL_REROLLS", 0))
     MERCHANT_ANALYTICS_ENABLED = bool(

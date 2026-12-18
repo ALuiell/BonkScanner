@@ -380,7 +380,7 @@ class SendSafetyTests(unittest.TestCase):
     def test_invalid_hotkey_never_enters_keyboard_send(self):
         keyboard = self.keyboard()
         keyboard.parse_hotkey = Mock(side_effect=ValueError("bad binding"))
-        with self.assertRaisesRegex(ValueError, "bad binding"):
+        with self.assertRaisesRegex(RunControlError, "bad binding"):
             self.provider(keyboard).restart_run()
         self.assertEqual(keyboard.events, [])
         self.assertFalse(keyboard._listener.is_replaying)

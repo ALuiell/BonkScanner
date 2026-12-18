@@ -1002,7 +1002,7 @@ class Scanner:
                 transition.cancel()
                 self._break_reroll_sequence()
                 self.log(f"[-] {exc}", tag="error")
-                if self._run_control.is_hook_run_control_active() and can_restart is None:
+                if can_restart is None:
                     # Completion can be ambiguous. Leave the map intact and
                     # wait for the next explicit start instead of retrying.
                     self.is_running = False
@@ -1155,7 +1155,10 @@ class Scanner:
                         self._run_control.attached_game_process_id()
                     ):
                         return
-                    self.log(f"[+] Game connected! Press '{config.HOTKEY}' to start auto-reroll.", tag="success")
+                    if config.HOTKEY:
+                        self.log(f"[+] Game connected! Press '{config.HOTKEY}' to start auto-reroll.", tag="success")
+                    else:
+                        self.log("[WAIT] Assign a Scan shortcut in Settings to start auto-reroll.", tag="warning")
                     self.is_ready_to_start = True
                     self._schedule(0, self.update_status_ui)
                 except ProcessNotFoundError:

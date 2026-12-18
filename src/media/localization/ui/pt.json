@@ -1383,5 +1383,21 @@
   "app.3d362eaa187ae57c": "Seu apoio ajuda o BonkScanner a crescer. Obrigado por estar aqui.",
   "app.4b5daf3a19c582fb": "Graças a você, seguimos em frente!",
   "app.6f6ffda715f5ffa3": "Você é uma lenda!",
-  "app.d6ac7f01ae44f8ed": "Animar as luzes de Natal"
+  "app.d6ac7f01ae44f8ed": "Animar as luzes de Natal",
+  "app.8cb3da9c49a18274": "Gravar atalho",
+  "app.b22b0b3873a155de": "Limpar atalho",
+  "app.22b2c2cc674c4246": "Clique para gravar; clique em Concluído para terminar. Escape cancela.",
+  "app.025136485cfd05f8": "Concluído:",
+  "app.2a2a64d066b63e4c": "Tecla não suportada — tente outra entrada",
+  "app.63b5f44c3eb7e0d8": "Restaurar atalhos padrão",
+  "app.56d555a969dcf8e4": "Atalho inválido",
+  "app.3b8f597b112ecb3a": "Este atalho não é suportado.",
+  "app.081f6eeb5260d275": "Atalho já atribuído",
+  "app.a4b562c08922a959": "Atribuir este atalho a {target} e removê-lo de {sources}?",
+  "app.13075c2336114cd6": "Não atribuído",
+  "app.ea1c510d1ddb7264": "Escanear",
+  "app.eb7fb5b7cd1d5105": "Layout da sobreposição",
+  "app.6d5127846ed90796": "Pular animação do baú",
+  "app.dc2556ecb1c6201f": "Subida de nível automática",
+  "app.4c5ec2b9ed59036c": "Opacidade das partículas"
 }

@@ -18,10 +18,11 @@ manual check action.
 """
 from __future__ import annotations
 
+from ui.shortcut_recorder import ShortcutRecorder
+
 from ui import i18n as l10n
 
 import html
-import itertools
 import re
 import webbrowser
 from copy import deepcopy
@@ -1174,18 +1175,6 @@ _SETTINGS_FIELD_WIDTH = 130
 _SETTINGS_LABEL_WIDTH = 120
 
 
-def _hotkey_steps_overlap(first, second, allowed_codes: frozenset[int]) -> bool:
-    """Can the same key-down fire both bindings in the game window?"""
-    if not first or not second or not set(first[-1]).intersection(second[-1]):
-        return False
-
-    # Extra game keys are tolerated, while other modifiers must match.
-    def required_variants(step):
-        return {frozenset(keys) - allowed_codes for keys in itertools.product(*step[:-1])}
-
-    return not required_variants(first).isdisjoint(required_variants(second))
-
-
 def _settings_group_label(text: str) -> QLabel:
     label = l10n.localized(QLabel, l10n.transform(text, str.upper))
     label.setObjectName("sectionEyebrow")
@@ -1320,17 +1309,17 @@ class SettingsDialog(QDialog):
         # 430px wide holding `f6`, six of them stacked, and 14px between rows
         # to hold them apart. The values here are two to five characters; the
         # width was carrying no information at all.
-        self.hotkey_entry = QLineEdit(config.HOTKEY)
-        self.reset_hotkey_entry = QLineEdit(config.RESET_HOTKEY)
-        self.record_hotkey_entry = QLineEdit(
+        self.hotkey_entry = ShortcutRecorder(config.HOTKEY)
+        self.reset_hotkey_entry = ShortcutRecorder(config.RESET_HOTKEY)
+        self.record_hotkey_entry = ShortcutRecorder(
             getattr(config, "PLAYER_STATS_RECORD_HOTKEY", "f8")
         )
         # The fourth hotkey. It has always existed in config but had no editor
         # anywhere, so changing it meant hand-editing config.json. It is edited
         # on the In-Game Overlay tab too, deliberately -- the tab is where you
         # read what the key is -- and `save` below tells that tab it changed.
-        self.overlay_edit_hotkey_entry = QLineEdit(
-            str(getattr(config, "IN_GAME_OVERLAY_EDIT_HOTKEY", "f9") or "f9")
+        self.overlay_edit_hotkey_entry = ShortcutRecorder(
+            str(getattr(config, "IN_GAME_OVERLAY_EDIT_HOTKEY", "f9"))
         )
         for entry in (
             self.hotkey_entry,
@@ -1514,9 +1503,9 @@ class SettingsDialog(QDialog):
         native_keys_note.setObjectName("dialogHint")
         native_keys_note.setWordWrap(True)
         hotkeys_layout.addWidget(native_keys_note)
-        self.toggle_skip_chest_animation_hotkey_entry = QLineEdit(config.TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY)
-        self.toggle_auto_select_upgrades_hotkey_entry = QLineEdit(config.TOGGLE_AUTO_SELECT_UPGRADES_HOTKEY)
-        self.toggle_particles_opacity_hotkey_entry = QLineEdit(config.TOGGLE_PARTICLES_OPACITY_HOTKEY)
+        self.toggle_skip_chest_animation_hotkey_entry = ShortcutRecorder(config.TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY)
+        self.toggle_auto_select_upgrades_hotkey_entry = ShortcutRecorder(config.TOGGLE_AUTO_SELECT_UPGRADES_HOTKEY)
+        self.toggle_particles_opacity_hotkey_entry = ShortcutRecorder(config.TOGGLE_PARTICLES_OPACITY_HOTKEY)
         hotkeys_layout.addLayout(_settings_grid((
             (l10n.tr('Skip chest animation:'), self.toggle_skip_chest_animation_hotkey_entry),
             (l10n.tr('Auto Level-Up:'), self.toggle_auto_select_upgrades_hotkey_entry),
@@ -1629,6 +1618,23 @@ class SettingsDialog(QDialog):
         footer.setProperty("settingsActions", True)
         self.settings_tabs.currentChanged.connect(self._on_settings_tab_changed)
 
+        from ui.shortcut_settings import configure_shortcut_fields
+        shortcut_fields = (
+            ("Scan", self.hotkey_entry), ("Reset", self.reset_hotkey_entry),
+            ("Record", self.record_hotkey_entry), ("Overlay layout", self.overlay_edit_hotkey_entry),
+            ("Skip chest animation", self.toggle_skip_chest_animation_hotkey_entry),
+            ("Auto Level-Up", self.toggle_auto_select_upgrades_hotkey_entry),
+            ("Particles opacity", self.toggle_particles_opacity_hotkey_entry),
+        )
+        configure_shortcut_fields(self, shortcut_fields)
+        restore_shortcuts = QPushButton(l10n.tr('Restore default shortcuts'))
+        def restore_default_shortcuts():
+            for (_, field), value in zip(shortcut_fields, ("f6", "r", "f8", "f9", "f11", "f10", "f7")):
+                field.setText(value)
+            self._mark_general_settings_dirty()
+        restore_shortcuts.clicked.connect(restore_default_shortcuts)
+        hotkeys_layout.insertWidget(hotkeys_layout.count() - 1, restore_shortcuts)
+
         for entry in (
             self.hotkey_entry,
             self.reset_hotkey_entry,
@@ -1638,7 +1644,7 @@ class SettingsDialog(QDialog):
             self.toggle_auto_select_upgrades_hotkey_entry,
             self.toggle_particles_opacity_hotkey_entry,
         ):
-            entry.textEdited.connect(self._mark_general_settings_dirty)
+            entry.textChanged.connect(self._mark_general_settings_dirty)
         for spinbox in (
             self.reset_hold_duration_entry,
             self.reset_hold_safety_margin_entry,
@@ -1947,7 +1953,7 @@ class SettingsDialog(QDialog):
         l10n.display(self.hotkey_entry, 'setText', str(config.HOTKEY))
         l10n.display(self.reset_hotkey_entry, 'setText', str(config.RESET_HOTKEY))
         l10n.display(self.record_hotkey_entry, 'setText', str(getattr(config, 'PLAYER_STATS_RECORD_HOTKEY', 'f8')))
-        l10n.display(self.overlay_edit_hotkey_entry, 'setText', str(getattr(config, 'IN_GAME_OVERLAY_EDIT_HOTKEY', 'f9') or 'f9'))
+        l10n.display(self.overlay_edit_hotkey_entry, 'setText', str(getattr(config, 'IN_GAME_OVERLAY_EDIT_HOTKEY', 'f9')))
         self.native_hook_enabled_var.setChecked(config.NATIVE_HOOK_ENABLED)
         self.native_hook_hotkeys_enabled_var.setChecked(config.NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED)
         self.toggle_skip_chest_animation_hotkey_entry.setText(config.TOGGLE_SKIP_CHEST_ANIMATION_HOTKEY)
@@ -2302,12 +2308,9 @@ class SettingsDialog(QDialog):
         new_hotkey = _read_text(self.hotkey_entry).strip()
         new_reset_hotkey = _read_text(self.reset_hotkey_entry).strip()
         new_record_hotkey = _read_text(self.record_hotkey_entry).strip()
-        # `getattr` because the suite drives this dialog with stand-in objects
-        # that predate the field; an empty value keeps the current key rather
-        # than unbinding the only way into overlay layout mode.
-        new_overlay_edit_hotkey = _read_text(
-            getattr(self, "overlay_edit_hotkey_entry", None)
-        ).strip() or str(getattr(config, "IN_GAME_OVERLAY_EDIT_HOTKEY", "f9") or "f9")
+        overlay_field = getattr(self, "overlay_edit_hotkey_entry", None)
+        new_overlay_edit_hotkey = (_read_text(overlay_field).strip() if overlay_field is not None
+                                   else config.IN_GAME_OVERLAY_EDIT_HOTKEY)
         native_control = getattr(self, "native_hook_enabled_var", None)
         native_keys_control = getattr(self, "native_hook_hotkeys_enabled_var", None)
         native_enabled = _read_bool(native_control) if native_control is not None else config.NATIVE_HOOK_ENABLED
@@ -2320,6 +2323,21 @@ class SettingsDialog(QDialog):
         ):
             control = getattr(self, attr, None)
             toggle_keys.append(_read_text(control).strip() if control is not None else fallback)
+        from app.shortcut_validation import valid_shortcut, shortcuts_conflict
+        from ui.shortcut_settings import SHORTCUT_KEYS
+        all_shortcuts = [new_hotkey, new_reset_hotkey, new_record_hotkey, new_overlay_edit_hotkey, *toggle_keys]
+        changed = [value != str(getattr(config, key, "")) for value, (_, key) in zip(all_shortcuts, SHORTCUT_KEYS)]
+        for index, value in enumerate(all_shortcuts):
+            if changed[index] and value and not valid_shortcut(value):
+                QMessageBox.warning(self, l10n.tr('Invalid hotkeys'), l10n.tr('This shortcut is not supported.'))
+                return False
+            if not value or not valid_shortcut(value):
+                continue
+            for previous in range(index):
+                other = all_shortcuts[previous]
+                if other and valid_shortcut(other) and (changed[index] or changed[previous]) and shortcuts_conflict(value, other):
+                    QMessageBox.warning(self, l10n.tr('Invalid hotkeys'), l10n.tr('Each shortcut must use a different key combination.'))
+                    return False
         enabling_restart = native_enabled and not config.NATIVE_HOOK_ENABLED
         enabling_hotkeys = native_keys_enabled and not config.NATIVE_HOOK_GAME_SETTING_HOTKEYS_ENABLED
         confirm_restart = False
@@ -2328,24 +2346,6 @@ class SettingsDialog(QDialog):
             confirm_restart = callable(has_premium) and bool(has_premium("native_hook"))
             if enabling_restart and not confirm_restart:
                 QMessageBox.warning(self, l10n.tr('Premium required'), l10n.tr('Background restart requires Premium.'))
-                return False
-        if native_keys_enabled:
-            try:
-                import keyboard
-                all_keys = [new_hotkey, new_reset_hotkey, new_record_hotkey, new_overlay_edit_hotkey, *toggle_keys]
-                parsed = [keyboard.parse_hotkey(key) for key in all_keys]
-                if any(not key or len(steps) != 1 for key, steps in zip(toggle_keys, parsed[4:])):
-                    raise ValueError(l10n.tr('Use a single valid key combination for each shortcut.'))
-                allowed_codes = frozenset(
-                    code for key in config.HOTKEY_GAME_KEY_WHITELIST
-                    for code in keyboard.key_to_scan_codes(key)
-                )
-                for index, steps in enumerate(parsed[4:], start=4):
-                    for other in parsed[:index]:
-                        if any(_hotkey_steps_overlap(steps[0], previous, allowed_codes) for previous in other):
-                            raise ValueError(l10n.tr('Each shortcut must use a different key combination.'))
-            except (ValueError, KeyError) as exc:
-                QMessageBox.warning(self, l10n.tr('Invalid hotkeys'), str(exc))
                 return False
         if enabling_restart or enabling_hotkeys:
             features = []
