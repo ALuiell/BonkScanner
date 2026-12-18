@@ -141,7 +141,7 @@ Os atalhos controlam o escaneamento, o reinício, a gravação e a edição da s
 
 Os atalhos podem ser alterados na aba Atalhos. Os atalhos das configurações do jogo são gratuitos e só funcionam quando a janela do MegaBonk está ativa. Você pode ativá-los separadamente do reinício em segundo plano. Por padrão, F11 alterna o pulo das animações de baús, F10 a seleção automática ao subir de nível e F7 a opacidade das partículas.
 
-Clique em um campo, pressione uma tecla, combinação ou sequência e confirme em “Concluído”. O botão central e os botões 4 e 5 do mouse são aceitos. Esc cancela e × remove o atalho. Confirme para transferir um atalho já usado. Qualquer campo pode ficar vazio. O reinício pelo teclado exige um atalho de reinício. O Auto-Reroll funciona sem gravação.
+Clique em um campo e pressione uma tecla, combinação ou sequência. Faça uma breve pausa para concluir. O botão central e os botões 4 e 5 do mouse são aceitos. Esc cancela e × remove o atalho. Confirme para transferir um atalho já usado. Qualquer campo pode ficar vazio. O reinício pelo teclado exige um atalho de reinício. O Auto-Reroll funciona sem gravação.
 
 O widget gratuito «Configurações do jogo» na sobreposição do jogo mostra os últimos valores salvos pelo MegaBonk mesmo com a integração desativada. Um traço indica um valor indisponível. Os atalhos ficam ocultos por padrão. Marque «Mostrar atalhos» na linha do widget para ver os atalhos ativos do jogo.
 

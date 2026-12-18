@@ -321,7 +321,6 @@ def _build_igo_layout_card(parent_mixin: Any, column) -> None:
     hotkey_layout.setSpacing(8)
     parent_mixin.igo_hotkey_entry = ShortcutRecorder(parent=hotkey_row)
     parent_mixin.igo_hotkey_entry.accept_change = lambda value: _accept_overlay_shortcut(parent_mixin, value)
-    parent_mixin.igo_hotkey_entry.setMinimumWidth(180)
     parent_mixin.igo_hotkey_entry.editingFinished.connect(
         lambda: _save_in_game_overlay_hotkey(parent_mixin)
     )

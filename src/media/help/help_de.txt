@@ -141,7 +141,7 @@ Tastenkürzel steuern Scan, Reset, Aufnahme und Overlay-Bearbeitung. Die automat
 
 Die Tastenkürzel lassen sich im Tab Tastenkürzel ändern. Die Tastenkürzel für Spieleinstellungen sind kostenlos und funktionieren nur bei aktivem MegaBonk-Fenster. Sie lassen sich unabhängig vom Neustart im Hintergrund aktivieren. Standardmäßig schaltet F11 das Überspringen von Truhenanimationen um, F10 die automatische Auswahl beim Stufenaufstieg und F7 die Partikeltransparenz.
 
-Klicke auf ein Feld, drücke eine Taste, Kombination oder Tastenfolge und bestätige mit „Fertig“. Mittlere Maustaste und Maustasten 4 und 5 werden unterstützt. Esc bricht ab, × löscht die Belegung. Bestätige das Verschieben bereits belegter Tasten. Jedes Feld darf leer bleiben. Der Tastatur-Neustart benötigt eine Reset-Taste. Die Aufnahme kann bei Auto-Reroll ausgeschaltet bleiben.
+Klicke auf ein Feld und drücke eine Taste, Kombination oder Tastenfolge. Eine kurze Pause beendet die Eingabe. Mittlere Maustaste und Maustasten 4 und 5 werden unterstützt. Esc bricht ab, × löscht die Belegung. Bestätige das Verschieben bereits belegter Tasten. Jedes Feld darf leer bleiben. Der Tastatur-Neustart benötigt eine Reset-Taste. Die Aufnahme kann bei Auto-Reroll ausgeschaltet bleiben.
 
 Das kostenlose Widget „Spieleinstellungen“ im In-Game-Overlay zeigt die zuletzt von MegaBonk gespeicherten Werte auch bei deaktivierter Spielintegration. Ein Strich steht für einen unbekannten Wert. Die Tastenkürzel sind standardmäßig ausgeblendet. Aktiviere „Tastenkürzel anzeigen“ in der Widget-Zeile, um die aktiven Spieltastenkürzel zu sehen.
 
