@@ -145,6 +145,32 @@ class ValidatorUITests(unittest.TestCase):
         tab.start_if_configured()
         self.assertEqual(self.controller.starts, [])
 
+    def test_partial_before_first_run_does_not_claim_an_interruption(self):
+        tab = self.tab()
+        self.controller.value.update(state='partial', enabled=True, busy=True,
+                                     delivery={'configured': True, 'runs': {}})
+        tab.refresh()
+        self.assertIn('Waiting for run', tab.state.text())
+        self.assertIn('Limited', tab.state.text())
+        self.assertNotIn('interrupted', self.button.toolTip())
+        self.assertEqual(self.button.property('tone'), 'warning')
+
+        self.controller.value.update(state='observing', active_run_id='first')
+        tab.refresh()
+        self.assertEqual(tab.state.text(), 'Collecting')
+        self.controller.value.update(state='partial')
+        tab.refresh()
+        self.assertIn('Observation interrupted', tab.state.text())
+
+    def test_partial_with_failure_or_prior_run_keeps_warning(self):
+        tab = self.tab()
+        self.controller.value.update(state='partial', enabled=True, busy=True, error='observer_stopped')
+        tab.refresh()
+        self.assertIn('Observation interrupted', tab.state.text())
+        self.controller.value.update(error=None, delivery={'runs': {'first': {'finish_requested': True}}})
+        tab.refresh()
+        self.assertIn('Observation interrupted', tab.state.text())
+
     def test_header_distinguishes_waiting_from_active_observation(self):
         tab = self.tab()
         self.controller.value.update(state='waiting_game', enabled=True, busy=True)
@@ -244,6 +270,30 @@ class ValidatorUITests(unittest.TestCase):
         del self.controller.value['process_access']['imageEvents']
         tab.refresh()
         self.assertTrue(tab.image_events.isHidden())
+
+    def test_revoke_persists_even_without_a_delivery_worker(self):
+        self.settings[SETTINGS_KEY] = dict(service_url_v3='http://127.0.0.1:8765',
+                                           autostart=False, allow_loopback_v3=True)
+        tab = self.tab()
+        self.assertTrue(tab.local_test.isChecked())
+        tab.local_test.setChecked(False)
+        self.assertFalse(self.settings[SETTINGS_KEY]['allow_loopback_v3'])
+
+    def test_delivery_startup_with_observer_off_and_revoke_on_edit(self):
+        self.settings[SETTINGS_KEY] = dict(service_url_v3='http://127.0.0.1:8765',
+                                           autostart=False, allow_loopback_v3=True)
+        tab = self.tab()
+        tab._reports = Mock()
+        with patch('app.validator_delivery.create_delivery') as create:
+            tab.start_if_configured()
+            tab.start_if_configured()
+            create.assert_called_once_with('http://127.0.0.1:8765', True)
+            create.return_value.poll.assert_called_once_with(tab._reports)
+            self.assertEqual(self.controller.starts, [])
+            tab.url.setText('http://127.0.0.1:9876')
+            create.return_value.revoke.assert_called_once()
+            self.assertIsNone(tab._delivery_bridge)
+            self.assertFalse(self.settings[SETTINGS_KEY]['allow_loopback_v3'])
 
     def test_autostart_persists_and_relaunches_once_with_saved_endpoint(self):
         tab = self.tab()
@@ -404,6 +454,46 @@ class ValidatorUITests(unittest.TestCase):
             'scanner_handle_snapshot': game_read_handle_snapshot, 'audit_period_catalogue_read_use': True,
         })])
         self.assertNotIn('required local test profile', tab.state.text())
+
+    def test_pre_start_carry_requires_separate_local_test_consent(self):
+        with patch.dict(os.environ, {
+            'BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST': '1',
+            'BONKSCANNER_VALIDATOR_PRE_START_CARRY_TEST': '1',
+        }, clear=True):
+            tab = self.tab()
+            tab.url.setText('http://127.0.0.1:1234')
+            tab.local_test.setChecked(True)
+            tab.enable.click()
+        self.assertEqual(len(self.controller.starts), 1)
+        self.assertIs(self.controller.starts[0][1]['audit_period_pre_start_carry'], True)
+
+    def test_permitted_operations_can_be_enabled_independently_of_causal_carry(self):
+        with patch.dict(os.environ, {
+            'BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST': '1',
+            'BONKSCANNER_VALIDATOR_PERMITTED_OPERATIONS_TEST': '1',
+        }, clear=True):
+            tab = self.tab()
+            tab.url.setText('http://127.0.0.1:1234')
+            tab.local_test.setChecked(True)
+            tab.enable.click()
+        self.assertEqual(len(self.controller.starts), 1)
+        self.assertIs(self.controller.starts[0][1]['audit_period_permitted_operations'], True)
+        self.assertNotIn('audit_period_pre_start_carry', self.controller.starts[0][1])
+        self.assertNotIn('audit_period_operation_evidence_v2', self.controller.starts[0][1])
+
+    def test_operation_evidence_v2_requires_candidate_opt_in(self):
+        with patch.dict(os.environ, {
+            'BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST': '1',
+            'BONKSCANNER_VALIDATOR_PERMITTED_OPERATIONS_TEST': '1',
+            'BONKSCANNER_VALIDATOR_OPERATION_EVIDENCE_V2_TEST': '1',
+        }, clear=True):
+            tab = self.tab()
+            tab.url.setText('http://127.0.0.1:1234')
+            tab.local_test.setChecked(True)
+            tab.enable.click()
+        self.assertEqual(len(self.controller.starts), 1)
+        self.assertIs(self.controller.starts[0][1]['audit_period_operation_evidence_v2'], True)
+        self.assertNotIn('audit_period_pre_start_carry', self.controller.starts[0][1])
 
     def test_incompatible_profile_is_visible_for_manual_and_autostart_refusal(self):
         message = 'Installed Validator does not support the required local test profile.'

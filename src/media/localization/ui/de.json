@@ -1,4 +1,5 @@
 {
+  "app.de2de542fb20d667": "Erlaubte Discord-Aktivität: Lesezugriffe {p0}, Schreibzugriffe {p1}",
   "app.fb5b099e2b69a218": "Der Empfänger unterstützt das erforderliche Validator-Profil nicht.",
   "app.207e22291bd7c4f2": "Validator erfordert die Aktivierung des lokalen Tests und die Zustimmung zur Loopback-Verbindung.",
   "app.3b934e152c93717f": "Der installierte Validator unterstützt das erforderliche lokale Testprofil nicht.",
@@ -1511,5 +1512,6 @@
   "app.43b1f93c6d2e3342": "Kanalstatus",
   "app.86283aa1b6104f1a": "Beibehaltene Modulgruppen",
   "app.d48fe590e2cec4b1": "Beobachtet bis (ms)",
-  "app.9c4fd2851985dcfe": "Verifizierte erwartete Lesezugriffe ({p0}): {p1} aktuelle, {p2} übertragene"
+  "app.9c4fd2851985dcfe": "Verifizierte erwartete Lesezugriffe ({p0}): {p1} aktuelle, {p2} übertragene",
+  "app.349753213ef0053b": "Vor dem Laufstart nachgewiesen (nur im Bericht): {p0}"
 }

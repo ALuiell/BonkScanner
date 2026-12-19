@@ -1,4 +1,5 @@
 {
+  "app.de2de542fb20d667": "Allowed Discord activity: reads {p0}, writes {p1}",
   "app.fb5b099e2b69a218": "Receiver does not support the required Validator profile.",
   "app.207e22291bd7c4f2": "Validator requires local test opt-in and loopback consent.",
   "app.3b934e152c93717f": "Installed Validator does not support the required local test profile.",
@@ -1511,5 +1512,6 @@
   "app.43b1f93c6d2e3342": "Route status",
   "app.86283aa1b6104f1a": "Retained module groups",
   "app.d48fe590e2cec4b1": "Observed through (ms)",
-  "app.9c4fd2851985dcfe": "Verified expected reads ({p0}): {p1} current, {p2} carried"
+  "app.9c4fd2851985dcfe": "Verified expected reads ({p0}): {p1} current, {p2} carried",
+  "app.349753213ef0053b": "Proven before run start (report only): {p0}"
 }

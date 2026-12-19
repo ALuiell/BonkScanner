@@ -15,7 +15,7 @@ from app import config
 from app.active_recording_feed import ActiveRecordingState, RECORDING
 from app.validator_reports import (
     CURRENT_HISTORY_KEY, HISTORY_KEY, HISTORY_LIMIT, HISTORY_RESULTS_KEY, ValidatorReport, ValidatorReports, _HttpReportLookup,
-    _report_result,
+    _report_result, _read_history, _serialize_reports,
 )
 from infra.vod_storage import VodMetadata, VodSnapshot
 from PySide6.QtNetwork import QNetworkAccessManager
@@ -42,6 +42,55 @@ def settings(monkeypatch):
 
     monkeypatch.setattr(config, 'update_config', save)
     return data
+
+
+def test_restore_finish_persists_before_retiring_queue(settings):
+    settings[CURRENT_HISTORY_KEY] = _serialize_reports([
+        ValidatorReport(REPORT, CREATED, 'finish_unconfirmed', recording_ids=('recording',))
+    ])
+    history = ValidatorReports()
+    assert not history.restore_finish(BASE, NEXT_SESSION, FINISHED)
+    assert not history.restore_finish(BASE, SESSION, 'invalid')
+    assert history.restore_finish(BASE, SESSION, FINISHED)
+    after_restart = ValidatorReports()
+    restored = after_restart._reports[REPORT]
+    assert restored.status == 'report_pending'
+    assert restored.finish_ack.accepted_at == FINISHED
+    assert restored.recording_ids == ('recording',)
+    assert after_restart.restore_finish(BASE, SESSION, FINISHED)
+    assert not after_restart.restore_finish(BASE, SESSION, CREATED)
+    assert len(settings[CURRENT_HISTORY_KEY]) == 1
+
+
+def test_restart_delivery_at_history_limit_keeps_newer_runs_and_ack(settings):
+    settings[CURRENT_HISTORY_KEY] = _serialize_reports([
+        ValidatorReport(f'{BASE}/reports/old-{index}', CREATED, 'finish_unconfirmed')
+        for index in range(HISTORY_LIMIT)
+    ])
+    history = ValidatorReports()
+    assert history.restore_finish(BASE, SESSION, FINISHED, started='2026-11-11T16:00:00Z')
+    assert len(ValidatorReports()._reports) == HISTORY_LIMIT
+    assert ValidatorReports()._reports[REPORT].finish_ack.accepted_at == FINISHED
+    assert not history.restore_finish(BASE, NEXT_SESSION, FINISHED, started='2026-11-10T16:00:00Z')
+
+
+def test_expiry_keeps_unconfirmed_history_and_never_replaces_an_ack(settings):
+    history = ValidatorReports()
+    assert history.restore_unconfirmed(BASE, SESSION, started=CREATED)
+    assert ValidatorReports()._reports[REPORT].status == 'finish_unconfirmed'
+    after_restart = ValidatorReports()
+    assert after_restart.restore_finish(BASE, SESSION, FINISHED)
+    assert after_restart.restore_unconfirmed(BASE, SESSION, started=CREATED)
+    assert ValidatorReports()._reports[REPORT].finish_ack.accepted_at == FINISHED
+
+
+def test_restore_finish_requires_successful_history_save(settings, monkeypatch):
+    history = ValidatorReports()
+    monkeypatch.setattr(history, '_write_reports', lambda reports: False)
+    assert not history.restore_finish(BASE, SESSION, FINISHED, started=CREATED)
+    assert not history.restore_finish(BASE, SESSION, FINISHED, started=CREATED)
+    assert history.save_failed
+    assert CURRENT_HISTORY_KEY not in settings
 
 
 def run(session, samples=(), **fields):
@@ -503,6 +552,46 @@ def test_favorable_read_accounting_consistency_live_and_restored(settings, damag
     assert restored.assessment is None and restored.status == 'report_unconfirmed'
 
 
+def initial_gap_payload(ns):
+    summary, projection = favorable_payload()
+    projection['observation']['channels']['security4663'].update(
+        level='minor_gaps', reason=f'audit_initial_gap_ns_{ns}')
+    summary['sensorQuality'] = deepcopy(projection['observation']['channels'])
+    projection['activity']['security']['issues'] = ['late_attachment']
+    projection['eligibility']['quality'] = 'qualified'
+    return summary, projection
+
+
+@pytest.mark.parametrize('ns', [1, 10_000_000_000])
+def test_first_play_qualified_result_survives_lookup_and_reload(settings, ns):
+    summary, projection = initial_gap_payload(ns)
+    save_pending_ack(settings)['recording_ids'] = ['capture']
+    result = _report_result(summary, SESSION, projection)
+    assert result is not None
+    restored = ValidatorReports(fetch_report=Mock(return_value=result))
+    idle = {'enabled': False}
+    restored.refresh(idle, '', resume_base=BASE, force=True)
+    restored._lookup.job.result(timeout=2)
+    restored.refresh(idle, '', resume_base=BASE, force=True)
+    assert restored.for_recording('capture').status == 'report_ready'
+    assert ValidatorReports().for_recording('capture').result == projection
+
+
+@pytest.mark.parametrize('ns', [0, '01', 10_000_000_001, 'unknown', '-1'])
+def test_invalid_initial_gap_cannot_qualify(ns):
+    summary, projection = initial_gap_payload(ns)
+    assert _report_result(summary, SESSION, projection) is None
+
+
+def test_initial_gap_requires_qualified_grade_and_late_attachment():
+    summary, projection = initial_gap_payload(1)
+    projection['eligibility']['quality'] = 'full'
+    assert _report_result(summary, SESSION, projection) is None
+    projection['eligibility']['quality'] = 'qualified'
+    projection['activity']['security']['issues'] = []
+    assert _report_result(summary, SESSION, projection) is None
+
+
 def test_qualified_favorable_result_accepts_observed_read_and_granted_write():
     summary, projection = favorable_payload()
     projection['observation']['channels']['etw']['level'] = 'minor_gaps'
@@ -680,6 +769,30 @@ def test_report_lookup_starts_with_versioned_public_endpoint_and_never_follows_r
 
     monkeypatch.setattr('app.validator_reports.MAX_REPORT_RESPONSE', 64)
     assert fetch_over_loopback(qtbot, url) is None
+
+
+@pytest.mark.parametrize('damage', ['duplicate_result', 'extra_field', 'unearned_grade'])
+def test_report_lookup_rejects_ambiguous_envelope_or_inconsistent_grade(qtbot, report_server, damage):
+    base, routes, _ = report_server
+    summary, projection = v19_payload()
+    envelope = {'summary': summary, 'result': projection}
+    if damage == 'extra_field':
+        envelope['private'] = {}
+    elif damage == 'unearned_grade':
+        projection['eligibility']['quality'] = 'qualified'
+    raw = json.dumps(envelope).encode()
+    if damage == 'duplicate_result':
+        raw = b'{"result":null,' + raw[1:]
+
+    def response(handler):
+        handler.send_response(200)
+        handler.send_header('Content-Type', 'application/json')
+        handler.send_header('Content-Length', str(len(raw)))
+        handler.end_headers()
+        handler.wfile.write(raw)
+
+    routes[f'/v3/sessions/{SESSION}/result-v1'] = response
+    assert fetch_over_loopback(qtbot, f'{base}/reports/{SESSION}') is None
 
 
 @pytest.mark.parametrize(('status', 'pin', 'include_projection', 'expected'), [
@@ -1245,3 +1358,127 @@ def test_menu_exit_without_server_report_does_not_create_history(settings):
                  report_available=False)
     history.refresh(snapshot(None, menu=exited), BASE, force=True)
     assert not history.recent()
+
+
+@pytest.mark.parametrize("damage", [None, "overlap", "wrong_count", "current", "write"])
+def test_proven_pre_start_projection_preserves_raw_carry(damage):
+    summary, projection = favorable_payload()
+    projection["projectionVersion"] = "2"
+    security = projection["activity"]["security"]
+    security.update(carriedUnknown=3, issues=["carried_access_unknown"],
+                    verifiedExpected=[{"scope": "proven_pre_start", "currentReads": 0, "carriedReads": 3}])
+    if damage == "overlap":
+        security["verifiedExpected"].append({"scope": "approved_pre_run", "currentReads": 0, "carriedReads": 1})
+    elif damage == "wrong_count":
+        security["verifiedExpected"][0]["carriedReads"] = 2
+    elif damage == "current":
+        security["verifiedExpected"][0]["currentReads"] = 1
+    elif damage == "write":
+        security["writes"] = 1
+    result = _report_result(summary, SESSION, projection)
+    assert (result is not None) is (damage is None)
+    if result:
+        assert result["result"]["activity"]["security"] == security
+
+
+
+@pytest.mark.parametrize("verified", [0, 1, 2])
+def test_proven_pre_start_review_projection_conserves_current_reads(verified):
+    summary, projection = v19_payload(outcome="inconclusive")
+    projection["projectionVersion"] = "2"
+    activity = projection["activity"]
+    activity.update(status="review", attribution="review", exercisedRights=["read_memory"], findings=[])
+    activity["channels"]["fileIntegrity"] = "no_findings"
+    summary["channelAssessments"]["fileIntegrity"].update(status="no_findings", matched=13)
+    security = activity["security"]
+    security.update(reads=1, writes=0, carriedUnknown=3, issues=["carried_access_unknown"],
+                    verifiedExpected=[{"scope": "proven_pre_start", "currentReads": 0, "carriedReads": 3}])
+    if verified:
+        security["verifiedExpected"].append({"scope": "approved_windows", "currentReads": verified, "carriedReads": 0})
+    result = _report_result(summary, SESSION, projection)
+    assert (result is not None) is (verified <= 1)
+
+
+@pytest.mark.parametrize('damage', [None, 'overcount', 'false_residual', 'legacy_version'])
+def test_permitted_operations_projection_reconciles_mixed_carry(damage):
+    summary, projection = favorable_payload()
+    projection['projectionVersion'] = '3'
+    security = projection['activity']['security']
+    security.update(carriedUnknown=3, issues=['carried_access_unknown'], verifiedExpected=[
+        {'scope': 'proven_pre_start', 'currentReads': 0, 'carriedReads': 1},
+        {'scope': 'scanner_handle', 'currentReads': 0, 'carriedReads': 2},
+    ])
+    if damage == 'overcount':
+        security['verifiedExpected'][1]['carriedReads'] = 3
+    elif damage == 'false_residual':
+        security['unresolvedCarriedReads'] = 1
+    elif damage == 'legacy_version':
+        projection['projectionVersion'] = '2'
+    parsed = _report_result(summary, SESSION, projection)
+    assert (parsed is not None) is (damage is None)
+    if parsed:
+        report = ValidatorReport(url=REPORT, started=CREATED, status='report_ready', **{
+            key: value for key, value in parsed.items() if key != 'status'
+        })
+        rows = _serialize_reports([report])
+        assert rows[0]['result'] == projection
+        assert 'result_v2' not in rows[0] and 'result_v3' not in rows[0]
+        assert _read_history(rows)[REPORT].result == projection
+
+
+@pytest.mark.parametrize('residual', [(1, 1), (None, None), (0, 1), (None, 1)])
+def test_permitted_operations_projection_preserves_residual_review(residual):
+    summary, projection = v19_payload(outcome='inconclusive')
+    projection['projectionVersion'] = '3'
+    activity = projection['activity']
+    activity.update(status='review', attribution='review', exercisedRights=['read_memory'], findings=[])
+    activity['channels']['fileIntegrity'] = 'no_findings'
+    summary['channelAssessments']['fileIntegrity'].update(status='no_findings', matched=13)
+    activity['security'].update(reads=2, writes=0, carriedUnknown=3, verifiedExpected=[
+        {'scope': 'proven_pre_start', 'currentReads': 0, 'carriedReads': 1},
+        {'scope': 'scanner_handle', 'currentReads': 1, 'carriedReads': 1},
+    ], unresolvedCurrentReads=residual[0], unresolvedCarriedReads=residual[1])
+    assert (_report_result(summary, SESSION, projection) is not None) is (residual in ((1, 1), (None, None)))
+
+
+def test_pre_start_projection_version_and_single_result_history():
+    summary, projection = favorable_payload()
+    projection["projectionVersion"] = "2"
+    security = projection["activity"]["security"]
+    security.update(carriedUnknown=3, issues=["carried_access_unknown"],
+                    verifiedExpected=[{"scope": "proven_pre_start", "currentReads": 0, "carriedReads": 3}])
+    parsed = _report_result(summary, SESSION, projection)
+    assert parsed is not None
+    intermediate = dict(projection, projectionVersion="1")
+    assert _report_result(summary, SESSION, intermediate) is None
+    malformed = deepcopy(intermediate)
+    malformed["activity"]["security"]["verifiedExpected"][0]["carriedReads"] = 2
+    assert _report_result(summary, SESSION, malformed) is None
+    report = ValidatorReport(url=REPORT, started=CREATED, status="report_ready", **{
+        key: value for key, value in parsed.items() if key != "status"
+    })
+    rows = _serialize_reports([report])
+    assert rows[0]["result"] == projection
+    assert "result_v2" not in rows[0] and "result_v3" not in rows[0]
+    restored = _read_history(rows)[REPORT]
+    assert restored.status == "report_saved" and restored.result == projection
+    assert _serialize_reports([restored]) == rows
+
+    # The historic dual-row reader is bounded and never writes a second result.
+    legacy = deepcopy(projection)
+    legacy["projectionVersion"] = "1"
+    legacy["activity"]["security"]["verifiedExpected"] = [
+        {"scope": "approved_pre_run", "currentReads": 0, "carriedReads": 3}]
+    assert _report_result(summary, SESSION, legacy) is not None
+    old_rows = [dict(rows[0], result=legacy, result_v2=projection)]
+    restored = _read_history(old_rows)[REPORT]
+    assert restored.status == "report_saved" and restored.result == projection
+    assert _serialize_reports([restored]) == rows
+    bad_rows = deepcopy(old_rows)
+    bad_rows[0]["result_v2"]["activity"]["security"]["issues"] = []
+    restored = _read_history(bad_rows)[REPORT]
+    assert restored.status == "report_saved" and restored.result == legacy
+    assert _serialize_reports([restored])[0]["result"] == legacy
+
+    interim_rows = [dict(rows[0], result=intermediate)]
+    assert _read_history(interim_rows)[REPORT].result is None

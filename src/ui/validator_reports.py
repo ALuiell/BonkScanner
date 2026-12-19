@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QSizePolicy, QVBoxLayout, QWidget,
 )
 
+from app.validator_reports import initial_security_gap_ns
 from ui import i18n as l10n
 
 
@@ -162,6 +163,8 @@ def _result_details(result, channels, levels, outcomes, activity_states, *, deta
             if channel not in channels:
                 continue
             reason = _safe_detail(value.get('reason')) if isinstance(value, dict) else ''
+            if channel == 'security4663' and (gap := initial_security_gap_ns(value)) is not None:
+                reason = f'≤ {(gap + 999_999) // 1_000_000} ms'
             value = value.get('level') if isinstance(value, dict) else value
             entries.append(f'{channels[channel]}: {levels.get(value, unknown)}' + (f' ({reason})' if reason else ''))
         if entries:
@@ -205,13 +208,19 @@ def _result_details(result, channels, levels, outcomes, activity_states, *, deta
             fields.append(f"{l10n.tr('Reasons')}: " + ', '.join(_safe_detail(v) for v in issues[:10]))
         if fields:
             lines.append(l10n.tr('Security: {p0}', p0=' · '.join(fields)))
+        typed=result.get('typedOperations')
+        if isinstance(typed,dict):
+            lines.append(l10n.tr('Allowed Discord activity: reads {p0}, writes {p1}', p0=str(typed.get('qualifiedReads',0)), p1=str(typed.get('qualifiedWrites',0))))
         expected = security.get('verifiedExpected')
         for scope in expected[:10] if isinstance(expected, list) else ():
             if isinstance(scope, dict):
                 name, current, carried = (_safe_detail(scope.get(key)) for key in ('scope', 'currentReads', 'carriedReads'))
                 if name and current and carried:
-                    lines.append(l10n.tr('Verified expected reads ({p0}): {p1} current, {p2} carried',
-                                         p0=name, p1=current, p2=carried))
+                    if scope.get('scope') == 'proven_pre_start':
+                        lines.append(l10n.tr('Proven before run start (report only): {p0}', p0=carried))
+                    else:
+                        lines.append(l10n.tr('Verified expected reads ({p0}): {p1} current, {p2} carried',
+                                             p0=name, p1=current, p2=carried))
     fields = [str(image_status)]
     for key, label in (('routeStatus', l10n.tr('Route status')), ('loaded', l10n.tr('Loaded')),
                        ('unloaded', l10n.tr('Unloaded')), ('retainedModuleGroups', l10n.tr('Retained module groups')),

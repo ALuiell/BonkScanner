@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import deque
 from concurrent.futures import Future
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import json
@@ -20,6 +21,7 @@ from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequ
 
 from app import config
 from app.active_recording_feed import RECORDING
+from app.validator import permitted_operations_preview
 from infra.vod_storage import format_recording_kill_count
 
 HISTORY_KEY = 'LIVE_VALIDATOR_REPORTS'
@@ -187,6 +189,13 @@ def _exact_dict(value, keys):
     return isinstance(value, dict) and set(value) == set(keys.split())
 
 
+def _unique_json_fields(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("duplicate report field")
+    return value
+
+
 def _count(value, *, nullable=False):
     return (nullable and value is None) or type(value) is int and 0 <= value <= (1 << 53) - 1
 
@@ -198,10 +207,19 @@ def _codes(value, *, maximum=32):
                     for item in value) and len(set(value)) == len(value))
 
 
+from .validator_typed_result import _typed_base_projection
+
+
 def _valid_projection_details(projection):
+    if isinstance(projection,dict) and projection.get('projectionVersion')=='4':
+        base=_typed_base_projection(projection)
+        return base is not None and _valid_projection_details(base)
     # Validate the versioned allowlisted structure before storing it in the
     # local sidecar. No additional dependency or recomputed verdict.
     if not _exact_dict(projection, 'projectionVersion sessionId assessmentVersion sessionState lifecycle closedReason finishedAt updatedAt observation activity imageLoad eligibility'):
+        return False
+    version = projection['projectionVersion']
+    if version not in ('1', '2', '3'):
         return False
     observation, activity = projection['observation'], projection['activity']
     image, eligibility = projection['imageLoad'], projection['eligibility']
@@ -232,6 +250,7 @@ def _valid_projection_details(projection):
         if not _codes(values, maximum=len(allowed)) or not set(values) <= allowed:
             return False
     security = activity['security']
+    proven = False
     if security is not None:
         if not _exact_dict(security, 'readThrough reads writes moduleReads carriedUnknown sharedPrevious detailOmitted issues claimsConsistent verifiedExpected residualScope unresolvedCurrentReads unresolvedCarriedReads'):
             return False
@@ -242,16 +261,36 @@ def _valid_projection_details(projection):
                 or not _codes(security['issues'])):
             return False
         scopes = security['verifiedExpected']
-        if not isinstance(scopes, list) or len(scopes) > 5:
+        scope_names = {'observer_module', 'approved_pre_run', 'approved_windows',
+                       'scanner_module', 'scanner_handle', 'proven_pre_start'}
+        if version == '3':
+            scope_names.add('permitted_mixed')
+        if not isinstance(scopes, list) or len(scopes) > (len(scope_names) if version == '3' else 5):
             return False
         seen = set()
         for row in scopes:
             if (not _exact_dict(row, 'scope currentReads carriedReads')
-                    or row['scope'] not in ('observer_module', 'approved_pre_run', 'approved_windows', 'scanner_module', 'scanner_handle')
+                    or not isinstance(row['scope'], str) or row['scope'] not in scope_names
                     or row['scope'] in seen or not _count(row['currentReads']) or not _count(row['carriedReads'])):
                 return False
             seen.add(row['scope'])
-        if security['residualScope'] == 'unknown' and (security['unresolvedCurrentReads'] is not None or security['unresolvedCarriedReads'] is not None):
+        proven = 'proven_pre_start' in seen
+        if version == '3':
+            if not _valid_reconciled_security(security, scopes):
+                return False
+        elif proven:
+            prior = next(row for row in scopes if row['scope'] == 'proven_pre_start')
+            if ('approved_pre_run' in seen or prior['currentReads'] != 0 or prior['carriedReads'] <= 0
+                    or prior['carriedReads'] != security['carriedUnknown']
+                    or security['writes'] != 0 or security['sharedPrevious'] != 0
+                    or security['detailOmitted'] != 0 or security['readThrough'] != 'exhausted'
+                    or not security['claimsConsistent']
+                    or any(row['carriedReads'] for row in scopes if row is not prior)
+                    or security['reads'] is None
+                    or sum(row['currentReads'] for row in scopes) > security['reads']):
+                return False
+        if (version != '3' and security['residualScope'] == 'unknown'
+                and (security['unresolvedCurrentReads'] is not None or security['unresolvedCarriedReads'] is not None)):
             return False
     if (image['status'] not in ('observed', 'partial', 'unavailable', 'unknown')
             or image['routeStatus'] != ('unknown' if image['status'] == 'unknown' else 'reported_' + image['status'])
@@ -261,11 +300,48 @@ def _valid_projection_details(projection):
             or not _exact_dict(image['loss'], 'modulesOmitted dropped decodeErrors unassigned')
             or not all(_count(value, nullable=True) for value in image['loss'].values())):
         return False
-    return True
+    if version == '3':
+        return security is not None
+    return version == ('2' if proven else '1')
+
+
+def _valid_reconciled_security(security, scopes):
+    # Public v3 can report exact residuals when the private record partition is
+    # reconciled. Scanner verifies the accounting envelope, not the proof.
+    if security['reads'] is None or security['carriedUnknown'] is None:
+        return False
+    if any((row['currentReads'] == row['carriedReads'] == 0)
+           or (row['scope'] in ('proven_pre_start', 'approved_pre_run', 'permitted_mixed')
+               and row['currentReads'] != 0)
+           for row in scopes):
+        return False
+    current = security['reads'] - sum(row['currentReads'] for row in scopes)
+    carried = security['carriedUnknown'] - sum(row['carriedReads'] for row in scopes)
+    actual = security['unresolvedCurrentReads'], security['unresolvedCarriedReads']
+    if min(current, carried) < 0:
+        return False
+    if security['residualScope'] == 'none':
+        return (current, carried) == actual == (0, 0)
+    return actual == (None, None) or actual == (current, carried)
+
+
+def initial_security_gap_ns(item):
+    """Read the bounded measurement published by Receiver for a qualified first Play."""
+    if not isinstance(item, dict) or item.get('level') != 'minor_gaps':
+        return None
+    reason = item.get('reason')
+    match = isinstance(reason, str) and re.fullmatch(r'audit_initial_gap_ns_([1-9][0-9]{0,10})', reason)
+    if match and (gap := int(match[1])) <= 10_000_000_000:
+        return gap
+    return None
 
 
 def _projection_result(projection, session_id):
-    if (not _valid_projection_details(projection) or projection.get('projectionVersion') != '1'
+    if isinstance(projection,dict) and projection.get('projectionVersion')=='4':
+        base=_typed_base_projection(projection)
+        checked=_projection_result(base,session_id) if base is not None else None
+        return {**checked,'result':projection} if checked is not None else None
+    if (not _valid_projection_details(projection)
             or projection.get('sessionId') != session_id or projection.get('assessmentVersion') != '19'):
         return None
     state, reason = projection.get('sessionState'), projection.get('closedReason')
@@ -303,18 +379,29 @@ def _projection_result(projection, session_id):
     if activity_status == 'no_findings' and (material_activity or attribution == 'review'):
         return None
     decision, outcome, grade = (eligibility.get(key) for key in ('status', 'assessmentStatus', 'quality'))
+    security_level = quality['security4663']
+    if decision == 'favorable' and security_level['level'] != 'full':
+        if (initial_security_gap_ns(security_level) is None or grade != 'qualified'
+                or not security or security['carriedUnknown'] != 0
+                or 'late_attachment' not in security['issues']
+                or set(security['issues']) - {'late_attachment', 'target_unverified', 'audit_right_use_requires_review'}
+                or (security['reads'] == security['moduleReads'] and security['issues'] != ['late_attachment'])):
+            return None
+    elif security_level['level'] == 'full' and security_level['reason'].startswith('audit_initial_gap_ns_'):
+        return None
     if (not {'assessmentStatus', 'quality'} <= eligibility.keys() or outcome not in (None, *ASSESSMENTS)
             or grade not in (None, 'full', 'qualified') or not _string_list(eligibility.get('reasons'))
             or (status == 'report_ready' and (type(sufficient) is not bool or outcome is None
                                             or decision not in ('favorable', 'not_favorable')))
             or (status != 'report_ready' and decision not in ('pending', 'not_favorable'))
-            or (decision == 'pending' and (outcome is not None or grade is not None))
+            or (decision != 'favorable' and grade is not None)
+            or (decision == 'pending' and outcome is not None)
             or (decision == 'favorable' and (outcome != 'no_findings' or sufficient is not True
                                              or grade not in ('full', 'qualified')
                                              or activity_status != 'no_findings'
                                              or attribution != 'resolved'
                                              or observation['reasons'] or eligibility['reasons']
-                                             or any(level not in (('full', 'minor_gaps') if name in ('etw', 'census')
+                                             or any(level not in (('full', 'minor_gaps') if name in ('etw', 'census', 'security4663')
                                                                   else ('full',)) for name, level in levels)
                                              or 'write_memory' in activity['exercisedRights']
                                              or channels['environment'] != 'no_findings'
@@ -434,6 +521,7 @@ class _HttpReportLookup:
         request.setAttribute(attr.CookieLoadControlAttribute, manual)
         request.setAttribute(attr.CookieSaveControlAttribute, manual)
         request.setRawHeader(b'Accept', b'application/json')
+        request.setRawHeader(b'X-Validator-Result-Projection', b'4' if permitted_operations_preview() else b'2')
         reply = self._reply = self._network.get(request)
         reply.setReadBufferSize(MAX_REPORT_RESPONSE + 1)
         reply.readyRead.connect(self._check_size)
@@ -461,9 +549,9 @@ class _HttpReportLookup:
         content_type = bytes(reply.rawHeader('Content-Type')).partition(b';')[0].strip().lower()
         if status == 200 and error == QNetworkReply.NoError and content_type == b'application/json':
             try:
-                payload = json.loads(bytes(reply.readAll()))
-                if isinstance(payload, dict):
-                    result = _report_result(payload.get('summary'), self._session, payload.get('result'))
+                payload = json.loads(bytes(reply.readAll()), object_pairs_hook=_unique_json_fields)
+                if _exact_dict(payload, 'summary result'):
+                    result = _report_result(payload['summary'], self._session, payload['result'])
             except (ValueError, RecursionError):
                 pass
         self._complete(result, received_at=received_at)
@@ -541,6 +629,33 @@ def _finish_ack(receiver, session, accepted_at, url):
     return _FinishAck(receiver, session, accepted_at)
 
 
+def _legacy_projection(projection):
+    # Read-only check for previously saved dual-projection history rows.
+    # New rows retain the exact validated receiver result instead.
+    if projection['projectionVersion'] == '4':
+        return _legacy_projection(_typed_base_projection(projection))
+    if projection['projectionVersion'] == '1':
+        return projection
+    result = deepcopy(projection)
+    result['projectionVersion'] = '1'
+    security = result['activity']['security']
+    if security['residualScope'] == 'unknown':
+        security['unresolvedCurrentReads'] = security['unresolvedCarriedReads'] = None
+    scopes = []
+    accounted_carry = None
+    for row in security['verifiedExpected']:
+        if row['scope'] not in ('proven_pre_start', 'approved_pre_run', 'permitted_mixed'):
+            scopes.append(row)
+        elif accounted_carry is None:
+            row['scope'] = 'approved_pre_run'
+            accounted_carry = row
+            scopes.append(row)
+        else:
+            accounted_carry['carriedReads'] += row['carriedReads']
+    security['verifiedExpected'] = scopes
+    return result
+
+
 def _read_history(rows, *, archived_entries=None):
     if not isinstance(rows, list):
         return {}
@@ -550,7 +665,16 @@ def _read_history(rows, *, archived_entries=None):
         if report is None:
             continue
         if archived_entries is None:
-            restored = _restore_projection(report, value.get('result'))
+            projection = value.get('result')
+            restored = _restore_projection(report, projection)
+            if restored is not None:
+                for version in ('4', '3', '2'):
+                    detail = value.get('result_v' + version)
+                    if isinstance(detail, dict) and detail.get('projectionVersion') == version:
+                        candidate = _restore_projection(report, detail)
+                        if candidate is not None and _legacy_projection(detail) == projection:
+                            restored = candidate
+                            break
             if restored is None and report.status == 'report_ready':
                 report = replace(report, status='report_unconfirmed')
             ack = value.get('finish_ack')
@@ -779,6 +903,67 @@ class ValidatorReports:
                 self._last_url = url
         if persist:
             self.save(force=force)
+
+    def _recover_history_slot(self, started):
+        if _wire_timestamp(started) is None:
+            return False
+        if len(self._reports) < HISTORY_LIMIT:
+            return True
+        # Apply the existing history limit without evicting an outstanding
+        # ACK or a newer run when recovering an older delivery.
+        candidates = [report for report in self._reports.values()
+                      if report.finish_ack is None and report.started < started
+                      and report.status not in ('active', 'retrying', 'finish_pending', 'enrolling')]
+        if not candidates:
+            return False
+        oldest = min(candidates, key=lambda report: (not report.hidden_by_default, report.started))
+        del self._reports[oldest.url]
+        return True
+
+    def restore_unconfirmed(self, receiver, session, *, started):
+        """Keep an expired or refused delivery visible without inventing a result."""
+        if not isinstance(receiver, str) or not isinstance(session, str) or _session_uuid(session) is None:
+            return False
+        url = report_url(receiver, session)
+        if _result_endpoint(url) is None or _wire_timestamp(started) is None:
+            return False
+        if url not in self._reports:
+            if not self._recover_history_slot(started):
+                return False
+            self._reports[url] = ValidatorReport(url, started, 'finish_unconfirmed', short_attempt=False)
+        # Existing acknowledged reports take precedence over a stale queue.
+        self.save()
+        return any(saved.url == url for saved in self._saved)
+
+    def restore_finish(self, receiver, session, accepted_at, *, started=None):
+        """GUI thread only. A delivery checkpoint can retire after durable handoff."""
+        if not isinstance(session, str) or not isinstance(receiver, str):
+            return False
+        url = report_url(receiver, session)
+        ack = _finish_ack(receiver, session, accepted_at, url)
+        if ack is None:
+            return False
+        report = self._reports.get(url)
+        if report is None:
+            if not self._recover_history_slot(started):
+                return False
+            report = ValidatorReport(url, started, 'finish_unconfirmed')
+        if report.result is not None:
+            if not _matches_finish_ack(accepted_at, report.result.get('finishedAt')):
+                return False
+        elif report.finish_ack is not None:
+            if report.finish_ack != ack:
+                return False
+        elif report.status in ('finish_unconfirmed', 'finish_pending', 'retrying', 'active'):
+            report = replace(report, status='report_pending', finish_ack=ack, short_attempt=False)
+            self._reports[url] = report
+        else:
+            return False
+        self.save()
+        return any(saved.url == url and (
+            saved.finish_ack == ack or (saved.result is not None
+                and _matches_finish_ack(accepted_at, saved.result.get('finishedAt')))
+        ) for saved in self._saved)
 
     def _refresh_results(self, *, start, live_acks, resume_base):
         now = time.monotonic()

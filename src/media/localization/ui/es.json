@@ -1,4 +1,5 @@
 {
+  "app.de2de542fb20d667": "Actividad permitida de Discord: lecturas {p0}, escrituras {p1}",
   "app.fb5b099e2b69a218": "El receptor no admite el perfil de Validator necesario.",
   "app.207e22291bd7c4f2": "Validator requiere activar la prueba local y autorizar la conexión de bucle local.",
   "app.3b934e152c93717f": "El Validator instalado no admite el perfil de prueba local necesario.",
@@ -1511,5 +1512,6 @@
   "app.43b1f93c6d2e3342": "Estado del canal",
   "app.86283aa1b6104f1a": "Grupos de módulos conservados",
   "app.d48fe590e2cec4b1": "Observado hasta (ms)",
-  "app.9c4fd2851985dcfe": "Lecturas esperadas verificadas ({p0}): {p1} actuales, {p2} arrastradas"
+  "app.9c4fd2851985dcfe": "Lecturas esperadas verificadas ({p0}): {p1} actuales, {p2} arrastradas",
+  "app.349753213ef0053b": "Confirmado antes del inicio de la partida (solo informe): {p0}"
 }
