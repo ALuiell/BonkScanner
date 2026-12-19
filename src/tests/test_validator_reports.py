@@ -44,6 +44,55 @@ def settings(monkeypatch):
     return data
 
 
+def test_restore_finish_persists_before_retiring_queue(settings):
+    settings[CURRENT_HISTORY_KEY] = _serialize_reports([
+        ValidatorReport(REPORT, CREATED, 'finish_unconfirmed', recording_ids=('recording',))
+    ])
+    history = ValidatorReports()
+    assert not history.restore_finish(BASE, NEXT_SESSION, FINISHED)
+    assert not history.restore_finish(BASE, SESSION, 'invalid')
+    assert history.restore_finish(BASE, SESSION, FINISHED)
+    after_restart = ValidatorReports()
+    restored = after_restart._reports[REPORT]
+    assert restored.status == 'report_pending'
+    assert restored.finish_ack.accepted_at == FINISHED
+    assert restored.recording_ids == ('recording',)
+    assert after_restart.restore_finish(BASE, SESSION, FINISHED)
+    assert not after_restart.restore_finish(BASE, SESSION, CREATED)
+    assert len(settings[CURRENT_HISTORY_KEY]) == 1
+
+
+def test_restart_delivery_at_history_limit_keeps_newer_runs_and_ack(settings):
+    settings[CURRENT_HISTORY_KEY] = _serialize_reports([
+        ValidatorReport(f'{BASE}/reports/old-{index}', CREATED, 'finish_unconfirmed')
+        for index in range(HISTORY_LIMIT)
+    ])
+    history = ValidatorReports()
+    assert history.restore_finish(BASE, SESSION, FINISHED, started='2026-11-11T16:00:00Z')
+    assert len(ValidatorReports()._reports) == HISTORY_LIMIT
+    assert ValidatorReports()._reports[REPORT].finish_ack.accepted_at == FINISHED
+    assert not history.restore_finish(BASE, NEXT_SESSION, FINISHED, started='2026-11-10T16:00:00Z')
+
+
+def test_expiry_keeps_unconfirmed_history_and_never_replaces_an_ack(settings):
+    history = ValidatorReports()
+    assert history.restore_unconfirmed(BASE, SESSION, started=CREATED)
+    assert ValidatorReports()._reports[REPORT].status == 'finish_unconfirmed'
+    after_restart = ValidatorReports()
+    assert after_restart.restore_finish(BASE, SESSION, FINISHED)
+    assert after_restart.restore_unconfirmed(BASE, SESSION, started=CREATED)
+    assert ValidatorReports()._reports[REPORT].finish_ack.accepted_at == FINISHED
+
+
+def test_restore_finish_requires_successful_history_save(settings, monkeypatch):
+    history = ValidatorReports()
+    monkeypatch.setattr(history, '_write_reports', lambda reports: False)
+    assert not history.restore_finish(BASE, SESSION, FINISHED, started=CREATED)
+    assert not history.restore_finish(BASE, SESSION, FINISHED, started=CREATED)
+    assert history.save_failed
+    assert CURRENT_HISTORY_KEY not in settings
+
+
 def run(session, samples=(), **fields):
     completed = fields.get('status') == 'finished'
     return {
@@ -501,6 +550,46 @@ def test_favorable_read_accounting_consistency_live_and_restored(settings, damag
     restored = ValidatorReports().for_recording('capture')
     assert restored.url == REPORT and restored.result is None
     assert restored.assessment is None and restored.status == 'report_unconfirmed'
+
+
+def initial_gap_payload(ns):
+    summary, projection = favorable_payload()
+    projection['observation']['channels']['security4663'].update(
+        level='minor_gaps', reason=f'audit_initial_gap_ns_{ns}')
+    summary['sensorQuality'] = deepcopy(projection['observation']['channels'])
+    projection['activity']['security']['issues'] = ['late_attachment']
+    projection['eligibility']['quality'] = 'qualified'
+    return summary, projection
+
+
+@pytest.mark.parametrize('ns', [1, 10_000_000_000])
+def test_first_play_qualified_result_survives_lookup_and_reload(settings, ns):
+    summary, projection = initial_gap_payload(ns)
+    save_pending_ack(settings)['recording_ids'] = ['capture']
+    result = _report_result(summary, SESSION, projection)
+    assert result is not None
+    restored = ValidatorReports(fetch_report=Mock(return_value=result))
+    idle = {'enabled': False}
+    restored.refresh(idle, '', resume_base=BASE, force=True)
+    restored._lookup.job.result(timeout=2)
+    restored.refresh(idle, '', resume_base=BASE, force=True)
+    assert restored.for_recording('capture').status == 'report_ready'
+    assert ValidatorReports().for_recording('capture').result == projection
+
+
+@pytest.mark.parametrize('ns', [0, '01', 10_000_000_001, 'unknown', '-1'])
+def test_invalid_initial_gap_cannot_qualify(ns):
+    summary, projection = initial_gap_payload(ns)
+    assert _report_result(summary, SESSION, projection) is None
+
+
+def test_initial_gap_requires_qualified_grade_and_late_attachment():
+    summary, projection = initial_gap_payload(1)
+    projection['eligibility']['quality'] = 'full'
+    assert _report_result(summary, SESSION, projection) is None
+    projection['eligibility']['quality'] = 'qualified'
+    projection['activity']['security']['issues'] = []
+    assert _report_result(summary, SESSION, projection) is None
 
 
 def test_qualified_favorable_result_accepts_observed_read_and_granted_write():

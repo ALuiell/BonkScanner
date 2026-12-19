@@ -41,6 +41,7 @@ class ValidatorTab(QScrollArea):
         self._live_strip = None
         self._refresh_recording_report = None
         self._startup_checked = False
+        self._delivery_bridge = None
         self._active_base = ''
         self._activation_error = None
         self._current_link = ''
@@ -189,6 +190,7 @@ class ValidatorTab(QScrollArea):
         )
         # Consent applies to the displayed address. Editing it requires a new opt-in.
         self.url.textChanged.connect(lambda _text: self.local_test.setChecked(False))
+        self.local_test.toggled.connect(self._consent_changed)
         layout.addWidget(self.local_test)
         self.save_service = l10n.localized(QPushButton, l10n.tr('Save service settings'))
         self.save_service.clicked.connect(self._save_service)
@@ -199,8 +201,26 @@ class ValidatorTab(QScrollArea):
         if self._startup_checked:
             return
         self._startup_checked = True
+        self._start_delivery()
         if self.autostart.isChecked():
             self._enable()
+
+    def _consent_changed(self, enabled):
+        if enabled:
+            return
+        if self._delivery_bridge is not None:
+            self._delivery_bridge.revoke()
+            self._delivery_bridge = None
+        if _preferences(config.user_config).get('allow_loopback_v3') is True:
+            self._save_preferences(allow_loopback_v3=False)
+
+    def _start_delivery(self):
+        if self._reports is None or self._delivery_bridge is not None:
+            return
+        from app.validator_delivery import create_delivery
+        self._delivery_bridge = create_delivery(*self._endpoint())
+        if self._delivery_bridge is not None:
+            self._delivery_bridge.poll(self._reports)
 
     def _save_preferences(self, **changes):
         def update(settings):
@@ -236,6 +256,7 @@ class ValidatorTab(QScrollArea):
             self._show_settings_feedback(l10n.tr('Invalid service address'))
             return
         if self._save_preferences(service_url_v3=base, allow_loopback_v3=allow_loopback):
+            self._start_delivery()
             self._show_settings_feedback(l10n.tr('Validator service settings saved.'))
 
     def _enable(self):
@@ -243,6 +264,7 @@ class ValidatorTab(QScrollArea):
         base, allow_loopback = self._endpoint()
         enabled, self._detach_module_receipts, refusal = enable_validator(
             self.controller, base, allow_loopback=allow_loopback, detach_receipts=self._detach_module_receipts,
+            delivery=self._delivery_bridge,
         )
         self._activation_error = None if enabled else refusal or 'activation_failed'
         if enabled:
@@ -284,6 +306,8 @@ class ValidatorTab(QScrollArea):
 
     def stop_polling(self):
         self._timer.stop()
+        if self._delivery_bridge is not None:
+            self._delivery_bridge.stop()
         self._stop_module_receipts()
 
     def _diagnostics_toggled(self, opened):
@@ -302,6 +326,8 @@ class ValidatorTab(QScrollArea):
             return False
         if self._reports is not None:
             base, allow_loopback = self._endpoint()
+            if self._delivery_bridge is not None:
+                self._delivery_bridge.poll(self._reports)
             resume_base = base if local_receiver_consented(base, allow_loopback=allow_loopback) else ''
             self._reports.refresh(snapshot, self._active_base, resume_base=resume_base)
         # Recordings and report history keep advancing while the window is minimized.
@@ -350,6 +376,11 @@ class ValidatorTab(QScrollArea):
             'finish_unconfirmed': l10n.tr('Completion is unconfirmed'),
         }
         delivery_state = snapshot.get('report_delivery')
+        # A partial snapshot before the first run cannot imply a run interruption.
+        if (state == 'partial' and not active_id and snapshot['enabled']
+                and not (snapshot.get('delivery') or {}).get('runs')
+                and not delivery_state and not snapshot['error'] and not self._activation_error):
+            detail = f"{short} · {l10n.tr('Waiting for run')}"
         if delivery_state:
             delivery_label = {'finalizing': l10n.tr('Finalizing'),
                               'confirmed': l10n.tr('Completion confirmed'),

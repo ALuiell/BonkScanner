@@ -24,7 +24,7 @@ def permitted_operations_preview():
     return os.environ.get('BONKSCANNER_VALIDATOR_PERMITTED_OPERATIONS_TEST') == '1'
 
 
-def enable_validator(controller, base, *, allow_loopback, detach_receipts=None):
+def enable_validator(controller, base, *, allow_loopback, detach_receipts=None, delivery=None):
     trace('validator_enable_requested')
     if not local_receiver_consented(base, allow_loopback=allow_loopback):
         trace('validator_enable_local_opt_in_required')
@@ -50,6 +50,18 @@ def enable_validator(controller, base, *, allow_loopback, detach_receipts=None):
             options['audit_period_operation_evidence_v2'] = True
             if os.environ.get('BONKSCANNER_VALIDATOR_SCANNER_LIFETIME_CUSTODY_TEST') == '1':
                 options['audit_period_scanner_lifetime'] = True
+    if os.environ.get('BONKSCANNER_VALIDATOR_TRUST_CATALOGUE_V7_TEST') == '1':
+        options['trust_catalogue_v7'] = True
+    if os.environ.get('BONKSCANNER_VALIDATOR_TRUST_CATALOGUE_V8_TEST') == '1':
+        if options.get('trust_catalogue_v7'):
+            return False, detach_receipts, 'incompatible_profile'
+        options['trust_catalogue_v8'] = True
+    if os.environ.get('BONKSCANNER_VALIDATOR_TRUST_CATALOGUE_V9_TEST') == '1':
+        if options.get('trust_catalogue_v7') or options.get('trust_catalogue_v8'):
+            return False, detach_receipts, 'incompatible_profile'
+        options['trust_catalogue_v9'] = True
+    if delivery is not None and delivery.consented(base):
+        options.update(delivery_store=delivery.store, delivery_consent=delivery.consented)
     try:
         inspect.signature(controller.enable).bind(base, **options)
     except (TypeError, ValueError):

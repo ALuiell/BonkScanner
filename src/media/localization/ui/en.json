@@ -1,4 +1,5 @@
 {
+  "app.de2de542fb20d667": "Allowed Discord activity: reads {p0}, writes {p1}",
   "app.fb5b099e2b69a218": "Receiver does not support the required Validator profile.",
   "app.207e22291bd7c4f2": "Validator requires local test opt-in and loopback consent.",
   "app.3b934e152c93717f": "Installed Validator does not support the required local test profile.",
