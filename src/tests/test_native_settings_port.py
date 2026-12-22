@@ -134,6 +134,10 @@ def test_reused_dialog_tracks_restart_access_and_preserves_free_bindings():
             view.show_page("restart")
             box = view.native_hook_enabled_var
             badge = view.restart_premium_badge
+            lock = view.restart_lock_icon
+            status = view.restart_lock_status
+            assert not lock.pixmap().isNull() and status.text()
+            assert not lock.isHidden() and not status.isHidden()
             assert not box.isEnabled()
             assert badge.property("premiumState") == "locked"
             badge.click()
@@ -141,6 +145,7 @@ def test_reused_dialog_tracks_restart_access_and_preserves_free_bindings():
             owner.has_premium_feature.return_value = True
             view.show_page("restart")
             assert box.isEnabled()
+            assert lock.isHidden() and status.isHidden()
             assert badge.property("premiumState") == "active"
             assert not view._general_settings_dirty
 
@@ -151,6 +156,7 @@ def test_reused_dialog_tracks_restart_access_and_preserves_free_bindings():
             view.reset_timing_timer.timeout.emit()
             assert badge.property("premiumState") == "locked"
             assert box.isChecked() and box.isEnabled()
+            assert not lock.isHidden() and not status.isHidden()
             assert not view.restart_access_notice.isHidden()
             assert view.native_hook_hotkeys_enabled_var.isChecked()
             assert view.native_hook_hotkeys_enabled_var.isEnabled()
@@ -158,11 +164,13 @@ def test_reused_dialog_tracks_restart_access_and_preserves_free_bindings():
             assert not view._general_settings_dirty
             box.click()
             assert not box.isChecked() and not box.isEnabled()
+            assert not lock.isHidden() and not status.isHidden()
             assert view.restart_access_notice.isHidden()
             assert config.NATIVE_HOOK_ENABLED
             owner.has_premium_feature.return_value = True
             view.reload_from_config()
             assert box.isEnabled() and box.isChecked()
+            assert lock.isHidden() and status.isHidden()
             assert view.restart_access_notice.isHidden()
             assert badge.property("premiumState") == "active"
             save.assert_not_called()

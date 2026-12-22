@@ -1461,7 +1461,14 @@ class SettingsDialog(QDialog):
         self.native_hook_enabled_var.setObjectName("PremiumFeatureCheck")
         self.native_hook_enabled_var.setChecked(config.NATIVE_HOOK_ENABLED)
         self.native_hook_enabled_var.toggled.connect(self._refresh_restart_access)
-        premium_layout.addLayout(guided_option(self.native_hook_enabled_var, "background"))
+        restart_row = guided_option(self.native_hook_enabled_var, "background")
+        self.restart_lock_icon = QLabel()
+        self.restart_lock_icon.setPixmap(QIcon(resource_path("media/premium_lock.svg")).pixmap(14, 14))
+        self.restart_lock_status = l10n.localized(QLabel, l10n.tr('Requires Premium'))
+        self.restart_lock_status.setObjectName("PremiumFeatureLockedStatus")
+        restart_row.addWidget(self.restart_lock_icon)
+        restart_row.addWidget(self.restart_lock_status)
+        premium_layout.addLayout(restart_row)
         self.restart_access_notice = l10n.localized(
             QLabel, l10n.tr('Background restart is inactive without Premium. Your game setting hotkeys remain free.')
         )
@@ -1793,6 +1800,8 @@ class SettingsDialog(QDialog):
         # after expiry, but only Premium users can turn it back on.
         box = self.native_hook_enabled_var
         box.setEnabled(allowed or box.isChecked())
+        self.restart_lock_icon.setVisible(not allowed)
+        self.restart_lock_status.setVisible(not allowed)
         self.restart_access_notice.setVisible(
             box.isChecked() and not allowed and self.integration_notices[0].isHidden()
         )
