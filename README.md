@@ -37,7 +37,7 @@
 
 </div>
 
-> **Windows 10/11 x64 · Local processing · No game-file modifications**
+> **Windows 10/11 x64 · Local processing**
 
 ## Download
 
