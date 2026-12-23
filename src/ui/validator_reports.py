@@ -82,6 +82,11 @@ def _warning(report):
 def report_details(report, *, detailed=True):
     if report is None:
         return ''
+    if report.status=='finish_unconfirmed' and report.result is None and report.finish_ack is None:
+        if report.delivery_failure_reason=='expired':
+            return str(l10n.tr('Delivery window expired. Finish is unconfirmed; retries stopped. A complete report for this run can no longer be obtained.'))
+        if report.delivery_failure_reason=='server_terminal':
+            return str(l10n.tr('The server refused further delivery. Finish is unconfirmed; retries stopped.'))
     outcomes = {
         'no_findings': l10n.tr('No findings'), 'findings': l10n.tr('Findings'),
         'inconclusive': l10n.tr('Inconclusive'),
@@ -105,7 +110,10 @@ def report_details(report, *, detailed=True):
     lines = [l10n.tr('Current report availability is unverified.')] if historical else []
     if report.archived or not result:
         return ''
-    lines.append(_result_details(result, channels, levels, outcomes, activity, detailed=detailed))
+    lines.append(_result_details(result, channels, levels, outcomes, activity, detailed=detailed,
+                                 coverage=getattr(report,'check_measurements',None)))
+    if detailed:
+        lines.append(l10n.tr('Catalogue revision: {p0}', p0=report.catalogue_revision or l10n.tr('Unknown')))
     return '\n'.join(map(str, lines))
 
 
@@ -120,7 +128,7 @@ def _safe_detail(value):
     return ''
 
 
-def _result_details(result, channels, levels, outcomes, activity_states, *, detailed):
+def _result_details(result, channels, levels, outcomes, activity_states, *, detailed, coverage=None):
     pending = l10n.tr('Pending')
     unknown = l10n.tr('Unknown')
     states = {**activity_states, 'pending': pending, 'unknown': unknown,
@@ -169,6 +177,19 @@ def _result_details(result, channels, levels, outcomes, activity_states, *, deta
             entries.append(f'{channels[channel]}: {levels.get(value, unknown)}' + (f' ({reason})' if reason else ''))
         if entries:
             lines.append(l10n.tr('Observation quality: {p0}', p0=' · '.join(entries)))
+    def measurement(value):
+        return str(value) if type(value) in (int,float) else str(unknown)
+    etw=quality.get('etw') or {}
+    percent=etw.get('observationPercent')
+    lines.append(l10n.tr('ETW measurements: time {p0}, gaps {p1}, longest gap {p2} ms, lost events {p3}, lost buffers {p4}, dropped records {p5}',
+        p0=f'{percent:.2f}%' if type(percent) in (int,float) else str(unknown),
+        p1=measurement(etw.get('gapCount')),p2=measurement(etw.get('longestGapMs')),
+        p3=measurement(etw.get('eventsLost')),p4=measurement(etw.get('buffersLost')),p5=measurement(etw.get('recordsDropped'))))
+    for source,channel in (('processAccess','census'),('environment','environment'),('fileIntegrity','files')):
+        measured=(coverage or {}).get(source) or {}
+        lines.append(l10n.tr('Check measurements ({p0}): checks {p1}, failed {p2}, unresolved {p3}, last success {p4} ms',
+            p0=str(channels[channel]),p1=measurement(measured.get('checks')),p2=measurement(measured.get('failed')),
+            p3=measurement(measured.get('unresolved')),p4=measurement(measured.get('lastSuccessOffsetMs'))))
     attribution = {'not_assessed': l10n.tr('Not assessed'), 'resolved': l10n.tr('Resolved'),
                    'review': l10n.tr('Requires review'), 'unknown': unknown}
     if activity.get('attribution') in attribution:
@@ -209,7 +230,14 @@ def _result_details(result, channels, levels, outcomes, activity_states, *, deta
         if fields:
             lines.append(l10n.tr('Security: {p0}', p0=' · '.join(fields)))
         typed=result.get('typedOperations')
-        if isinstance(typed,dict):
+        operations=result.get('processOperations')
+        if isinstance(operations,dict):
+            for key,label in (('reads',l10n.tr('Reads')),('writes',l10n.tr('Writes'))):
+                counts=operations[key]
+                lines.append(l10n.tr('Operations ({p0}): total {p1}, permitted {p2}, denied {p3}, unexplained {p4}',
+                    p0=str(label),p1=str(counts['total']),p2=str(counts['permitted']),
+                    p3=str(counts['denied']),p4=str(counts['unexplained'])))
+        elif result.get('projectionVersion')=='4' and isinstance(typed,dict):
             lines.append(l10n.tr('Allowed Discord activity: reads {p0}, writes {p1}', p0=str(typed.get('qualifiedReads',0)), p1=str(typed.get('qualifiedWrites',0))))
         expected = security.get('verifiedExpected')
         for scope in expected[:10] if isinstance(expected, list) else ():
@@ -290,6 +318,9 @@ class ValidatorReportStrip(QFrame):
 
     def update_report(self, report, fallback=None, *, last=False):
         label = fallback if report is None else report_status('archived' if report.archived else report.status)
+        if report and report.status=='finish_unconfirmed' and not report.result and report.finish_ack is None:
+            if report.delivery_failure_reason=='expired':label=l10n.tr('Finish unconfirmed: delivery expired')
+            elif report.delivery_failure_reason=='server_terminal':label=l10n.tr('Finish unconfirmed: server refused delivery')
         detail = label
         if report and last:
             detail = l10n.tr('Last report: {p0}', p0=label)

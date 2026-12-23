@@ -166,6 +166,38 @@ def v19_payload(session=SESSION, *, outcome='findings', sufficient=True, state='
     return summary, projection
 
 
+@pytest.mark.parametrize('revision', ['r1', 'catalogue-20261220.2', 'x'*64, None])
+def test_catalogue_revision_validated_report_survives_offline_history(revision):
+    from ui.validator_reports import report_details
+    summary, projection = v19_payload()
+    if revision is not None:
+        summary['rules']['catalogueRevision'] = revision
+    parsed = _report_result(summary, SESSION, projection)
+    assert parsed is not None and parsed['catalogue_revision'] == revision
+    report = ValidatorReport(REPORT, CREATED, **parsed)
+    saved = _serialize_reports([report])
+    restored = _read_history(deepcopy(saved))[REPORT]
+    assert restored.catalogue_revision == revision
+    assert restored.result == projection and restored.status == 'report_saved'
+    assert (revision or 'Unknown') in report_details(restored)
+    assert 'Catalogue revision:' not in report_details(restored, detailed=False)
+    # Schema and assessment identifiers never stand in for absent data IDs.
+    summary['rules'].pop('catalogueRevision', None)
+    summary['rules']['catalogueVersion'] = '9'
+    assert _report_result(summary, SESSION, projection)['catalogue_revision'] is None
+
+
+@pytest.mark.parametrize('revision', ['', 'x'*65, '<bad>', 9, 'r1\n'])
+def test_catalogue_revision_rejects_malformed_live_id_and_bounds_history(revision):
+    summary, projection = v19_payload()
+    summary['rules']['catalogueRevision'] = revision
+    assert _report_result(summary, SESSION, projection) is None
+    report = ValidatorReport(REPORT, CREATED, **_report_result(v19_payload()[0], SESSION, projection))
+    saved = _serialize_reports([report])
+    saved[0]['catalogue_revision'] = revision
+    assert _read_history(saved)[REPORT].catalogue_revision is None
+
+
 def favorable_payload():
     summary, projection = v19_payload(outcome='no_findings')
     projection['activity'].update(status='no_findings', attribution='resolved', findings=[],
@@ -917,7 +949,7 @@ def test_expired_injection_slot_drops_late_result_without_spawning_workers(setti
     try:
         history.refresh(old, BASE, force=True)
         expired = history._lookup
-        now += 3
+        now = expired.deadline + 1
         for _ in range(10):
             history.refresh(both, force=True)
             assert history._lookup is None

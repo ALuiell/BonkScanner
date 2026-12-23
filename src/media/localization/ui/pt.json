@@ -1,4 +1,8 @@
 {
+  "app.fbd762773ec81245": "Medições ETW: tempo {p0}, lacunas {p1}, maior lacuna {p2} ms, eventos perdidos {p3}, buffers perdidos {p4}, registros descartados {p5}",
+  "app.c8157747e0f1a2d7": "Medições ({p0}): verificações {p1}, falhas {p2}, não resolvidas {p3}, último sucesso {p4} ms",
+  "app.38a8f97de6aca9a5": "Operações ({p0}): total {p1}, permitidas {p2}, negadas {p3}, não explicadas {p4}",
+  "app.cdd2394282bba7d8": "Revisão do catálogo: {p0}",
   "app.de2de542fb20d667": "Atividade permitida do Discord: leituras {p0}, escritas {p1}",
   "app.fb5b099e2b69a218": "O receptor não oferece suporte ao perfil do Validator exigido.",
   "app.207e22291bd7c4f2": "O Validator requer a ativação do teste local e a autorização da conexão de loopback.",
@@ -1513,5 +1517,14 @@
   "app.86283aa1b6104f1a": "Grupos de módulos mantidos",
   "app.d48fe590e2cec4b1": "Observado até (ms)",
   "app.9c4fd2851985dcfe": "Leituras esperadas verificadas ({p0}): {p1} atuais, {p2} transportadas",
-  "app.349753213ef0053b": "Comprovado antes do início da partida (apenas para o relatório): {p0}"
+  "app.349753213ef0053b": "Comprovado antes do início da partida (apenas para o relatório): {p0}",
+  "app.4edabdadc7a3612f": "O prazo de entrega expirou. A conclusão não foi confirmada; as novas tentativas foram interrompidas.",
+  "app.abc43e82e292ec8f": "O servidor recusou novas entregas. A conclusão não foi confirmada; as novas tentativas foram interrompidas.",
+  "app.f4f8f7e0dd89c62c": "Ligação interrompida; as tentativas de entrega continuam.",
+  "app.25775e80ac07b746": "Ligação restabelecida; entrega retomada.",
+  "app.e638ad673f2fc0b6": "O armazenamento de Census Witness não foi confirmado.",
+  "app.956e689cdc2ce168": "Alguns dados de Census Witness não foram guardados.",
+  "app.5aacbc9dc290a420": "Conclusão não confirmada: prazo de entrega expirado",
+  "app.94efbadfecf8bce7": "Conclusão não confirmada: servidor recusou a entrega",
+  "app.4ed509811da5ef7b": "O prazo de entrega expirou. Finish não está confirmado; as novas tentativas foram interrompidas. Já não é possível obter um relatório completo desta partida."
 }

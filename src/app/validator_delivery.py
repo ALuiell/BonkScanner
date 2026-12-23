@@ -36,6 +36,9 @@ class DeliveryBridge:
         self._worker = None
         self._confirmed = None
         self._pending = None
+        self._diagnostic_lock = threading.Lock()
+        self._witness_diagnostics = {}
+        self._witness_diagnostics_omitted = 0
         self._delivery = delivery_type(store, receiver_url=base, consent=self.consented,
                                        sender=sender, restore_finish=self._restore,
                                        record_unconfirmed=self._unconfirmed)
@@ -54,15 +57,15 @@ class DeliveryBridge:
         # hand off the tail during its bounded close if consent is current.
         self._stopped.set()
 
-    def _restore(self, receiver, session, accepted_at, *, started=None):
-        key = (receiver, session, accepted_at, started)
+    def _restore(self, receiver, session, accepted_at, *, started=None, reason=None):
+        key = (receiver, session, accepted_at, started, reason)
         if key == self._confirmed:
             return True
         self._pending = key
         return False
 
     def _unconfirmed(self, receiver, session, *, started, reason):
-        return self._restore(receiver, session, None, started=started)
+        return self._restore(receiver, session, None, started=started, reason=reason)
 
     def poll(self, reports):
         if self._stopped.is_set() or not self.consented(self.base):
@@ -70,8 +73,8 @@ class DeliveryBridge:
         if self._worker is not None and self._worker.is_alive():
             return
         if self._pending is not None:
-            receiver, session, accepted_at, started = self._pending
-            saved = (reports.restore_unconfirmed(receiver, session, started=started)
+            receiver, session, accepted_at, started, reason = self._pending
+            saved = (reports.restore_unconfirmed(receiver, session, started=started, reason=reason)
                      if accepted_at is None else
                      reports.restore_finish(receiver, session, accepted_at, started=started))
             if not saved:
@@ -83,6 +86,9 @@ class DeliveryBridge:
     def _run(self):
         while not self._stopped.is_set() and self.consented(self.base):
             result = self._delivery.step()
+            # Consume optional outcomes before the next step can replace the
+            # progress result. They never participate in history/queue ACKs.
+            self._consume_witness(result)
             status = result['status']
             if status == 'history_pending' or self._pending is not None:
                 return
@@ -93,3 +99,24 @@ class DeliveryBridge:
                 self._confirmed = None
             if status not in ('progress', 'finish_confirmed', 'delivered', 'expired'):
                 self._stopped.wait(2)
+
+    def _consume_witness(self, result):
+        outcome=result.get('census_witness')
+        if outcome is None:return
+        from bonkscanner_validator.witness_transport import DeliveryDiagnostics
+        session=result.get('session');context=outcome.get('context') or {}
+        if (result.get('receiver','').rstrip('/')!=self.base.rstrip('/')
+                or not session or context.get('session')!=session):
+            with self._diagnostic_lock:self._witness_diagnostics_omitted+=1
+            return
+        with self._diagnostic_lock:
+            if session not in self._witness_diagnostics and len(self._witness_diagnostics)>=32:
+                del self._witness_diagnostics[next(iter(self._witness_diagnostics))]
+                self._witness_diagnostics_omitted+=1
+            self._witness_diagnostics.setdefault(session,DeliveryDiagnostics()).add(outcome)
+
+    def diagnostics(self):
+        """Current delivery only; Receiver owns retained per-check assessment."""
+        with self._diagnostic_lock:
+            return {'census_witness':{key:value.snapshot() for key,value in self._witness_diagnostics.items()},
+                    'sessions_omitted':self._witness_diagnostics_omitted}

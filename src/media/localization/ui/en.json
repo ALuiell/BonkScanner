@@ -1,4 +1,8 @@
 {
+  "app.fbd762773ec81245": "ETW measurements: time {p0}, gaps {p1}, longest gap {p2} ms, lost events {p3}, lost buffers {p4}, dropped records {p5}",
+  "app.c8157747e0f1a2d7": "Check measurements ({p0}): checks {p1}, failed {p2}, unresolved {p3}, last success {p4} ms",
+  "app.38a8f97de6aca9a5": "Operations ({p0}): total {p1}, permitted {p2}, denied {p3}, unexplained {p4}",
+  "app.cdd2394282bba7d8": "Catalogue revision: {p0}",
   "app.de2de542fb20d667": "Allowed Discord activity: reads {p0}, writes {p1}",
   "app.fb5b099e2b69a218": "Receiver does not support the required Validator profile.",
   "app.207e22291bd7c4f2": "Validator requires local test opt-in and loopback consent.",
@@ -1513,5 +1517,14 @@
   "app.86283aa1b6104f1a": "Retained module groups",
   "app.d48fe590e2cec4b1": "Observed through (ms)",
   "app.9c4fd2851985dcfe": "Verified expected reads ({p0}): {p1} current, {p2} carried",
-  "app.349753213ef0053b": "Proven before run start (report only): {p0}"
+  "app.349753213ef0053b": "Proven before run start (report only): {p0}",
+  "app.4edabdadc7a3612f": "Delivery window expired. Finish is unconfirmed; retries stopped.",
+  "app.abc43e82e292ec8f": "The server refused further delivery. Finish is unconfirmed; retries stopped.",
+  "app.f4f8f7e0dd89c62c": "Connection interrupted; delivery retries continue.",
+  "app.25775e80ac07b746": "Connection restored; delivery resumed.",
+  "app.e638ad673f2fc0b6": "Census Witness storage is unconfirmed.",
+  "app.956e689cdc2ce168": "Some Census Witness evidence was not stored.",
+  "app.5aacbc9dc290a420": "Finish unconfirmed: delivery expired",
+  "app.94efbadfecf8bce7": "Finish unconfirmed: server refused delivery",
+  "app.4ed509811da5ef7b": "Delivery window expired. Finish is unconfirmed; retries stopped. A complete report for this run can no longer be obtained."
 }

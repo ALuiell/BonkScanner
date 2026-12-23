@@ -1,4 +1,8 @@
 {
+  "app.fbd762773ec81245": "Mesures ETW : temps {p0}, interruptions {p1}, interruption maximale {p2} ms, événements perdus {p3}, tampons perdus {p4}, enregistrements rejetés {p5}",
+  "app.c8157747e0f1a2d7": "Mesures des contrôles ({p0}) : contrôles {p1}, échecs {p2}, non résolus {p3}, dernier succès {p4} ms",
+  "app.38a8f97de6aca9a5": "Opérations ({p0}) : total {p1}, autorisées {p2}, refusées {p3}, inexpliquées {p4}",
+  "app.cdd2394282bba7d8": "Révision du catalogue : {p0}",
   "app.de2de542fb20d667": "Activité Discord autorisée : lectures {p0}, écritures {p1}",
   "app.fb5b099e2b69a218": "Le récepteur ne prend pas en charge le profil Validator requis.",
   "app.207e22291bd7c4f2": "Validator nécessite l’activation du test local et l’autorisation de la connexion en boucle locale.",
@@ -1513,5 +1517,14 @@
   "app.86283aa1b6104f1a": "Groupes de modules conservés",
   "app.d48fe590e2cec4b1": "Observé jusqu’à (ms)",
   "app.9c4fd2851985dcfe": "Lectures attendues vérifiées ({p0}) : {p1} actuelles, {p2} reportées",
-  "app.349753213ef0053b": "Confirmé avant le début de la partie (rapport uniquement) : {p0}"
+  "app.349753213ef0053b": "Confirmé avant le début de la partie (rapport uniquement) : {p0}",
+  "app.4edabdadc7a3612f": "La fenêtre de livraison a expiré. La fin n’est pas confirmée ; les tentatives ont cessé.",
+  "app.abc43e82e292ec8f": "Le serveur a refusé toute livraison supplémentaire. La fin n’est pas confirmée ; les tentatives ont cessé.",
+  "app.f4f8f7e0dd89c62c": "Connexion interrompue ; les tentatives de livraison continuent.",
+  "app.25775e80ac07b746": "Connexion rétablie ; livraison reprise.",
+  "app.e638ad673f2fc0b6": "Le stockage Census Witness n’est pas confirmé.",
+  "app.956e689cdc2ce168": "Certaines données Census Witness n’ont pas été stockées.",
+  "app.5aacbc9dc290a420": "Fin non confirmée : délai de livraison expiré",
+  "app.94efbadfecf8bce7": "Fin non confirmée : livraison refusée par le serveur",
+  "app.4ed509811da5ef7b": "Le délai de livraison a expiré. Finish n’est pas confirmé ; les tentatives ont cessé. Il n’est plus possible d’obtenir un rapport complet pour cette partie."
 }

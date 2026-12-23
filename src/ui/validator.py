@@ -50,6 +50,7 @@ class ValidatorTab(QScrollArea):
         self._fault_sample_at = float('-inf')
         self._fault_sample = None
         self._assessment_display = None
+        self._connection_notices = {}
         self._detach_module_receipts = None
 
         self.setWidgetResizable(True)
@@ -434,6 +435,8 @@ class ValidatorTab(QScrollArea):
 
         if diagnostics:
             diagnostic_data = (l10n.active_translator().language, coverage, access,
+                               snapshot.get('state'), snapshot.get('observation_stopped'),
+                               snapshot.get('observer_cleanup_pending'),
                                snapshot.get('active_run_id'), snapshot.get('process_access_ipc_skipped'),
                                snapshot.get('security_audit'), snapshot.get('last_security_audit'),
                                snapshot.get('security_audit_ipc_skipped'))
@@ -483,12 +486,21 @@ class ValidatorTab(QScrollArea):
             for name, value in coverage.items()
         ]
         if access:
+            mode = access.get('mode')
+            # Retained coverage describes the observation, not current ownership.
+            # A Stop request alone does not confirm native cleanup.
+            if mode == 'healthy':
+                if snapshot.get('observation_stopped'):
+                    mode = 'stopped'
+                elif snapshot.get('observer_cleanup_pending') or snapshot['state'] == 'stopping':
+                    mode = 'stopping'
             etw_status = {
                 'healthy': l10n.tr('Observing'),
                 'fallback': l10n.tr('Unavailable'),
                 'stopped': l10n.tr('Off'),
+                'stopping': l10n.tr('Stopping'),
             }
-            coverage_text.append(l10n.tr('Local ETW: {p0}', p0=etw_status.get(access.get('mode'), l10n.tr('Unknown'))))
+            coverage_text.append(l10n.tr('Local ETW: {p0}', p0=etw_status.get(mode, l10n.tr('Unknown'))))
         self.coverage.setText(' · '.join(coverage_text) or l10n.tr('Coverage: unknown'))
         details = []
         origin = access.get('attachedMonotonic')
@@ -664,11 +676,31 @@ class ValidatorTab(QScrollArea):
                        if displayed.get('failure_reason') == 'incompatible_profile' else report_status(status))
             if status == 'finish_pending' and displayed.get('finish_reason') not in (None, 'run_ended'):
                 message = f'{message} · {l10n.tr("Interrupted")}'
-        elif not active_id and live is not None and live.status in ('report_pending', 'report_ready', 'report_saved'):
-            message = report_status(live.status)
+        elif not active_id and live is not None and live.status in ('report_pending', 'report_ready', 'report_saved','finish_unconfirmed'):
+            message = report_details(live,detailed=False) or report_status(live.status)
         else:
             message = l10n.tr('Delivery: {p0}', p0=delivery_states.get(current.get('status'), l10n.tr('Waiting')))
+        confirmed_live=(live is not None and (live.result is not None or live.finish_ack is not None)
+                        and live.url==report_url(self._active_base,displayed.get('session_id')))
+        notice=('' if confirmed_live and displayed.get('status') in ('failed','expired') else
+                self._connection_notice(active_id or displayed.get('session_id'),displayed))
+        if notice:message=f'{message} · {notice}'
+        witness=displayed.get('census_witness_delivery')
+        if self._delivery_bridge is not None and hasattr(self._delivery_bridge,'diagnostics'):
+            diagnostics=self._delivery_bridge.diagnostics()
+            if isinstance(diagnostics,dict):
+                sid=displayed.get('session_id') or (live.url.rsplit('/',1)[-1] if live is not None else None)
+                witness=witness or diagnostics.get('census_witness',{}).get(sid)
+        counts=witness.get('counts',{}) if isinstance(witness,dict) else {}
+        if counts.get('unconfirmed') or (isinstance(witness,dict) and witness.get('tracking_limited')):
+            message=f'{message} · {l10n.tr("Census Witness storage is unconfirmed.")}'
+        # A locally disposed Witness may have no receipt. Treat overlapping
+        # counters as warning signals, without adding or rewriting them.
+        if displayed.get('census_witness_omitted') or counts.get('omitted') or counts.get('source_omitted'):
+            message=f'{message} · {l10n.tr("Some Census Witness evidence was not stored.")}'
         self.delivery.setText(message)
+        self.delivery.setToolTip(str(message))
+        self.delivery.setAccessibleDescription(str(message))
         report_run = last if last.get('finish_requested') else current
         negotiated = report_run.get('direct_open_negotiated')
         if negotiated is False:
@@ -681,6 +713,31 @@ class ValidatorTab(QScrollArea):
             report_access = l10n.tr('Report process access: negotiation pending')
         self.report_access.setVisible(bool(report_run) and delivery.get('configured', False))
         self.report_access.setText(report_access)
+
+    def _connection_notice(self,run_id,run):
+        if not run_id or not run:return ''
+        key=(self._active_base,run_id)
+        session=run.get('session_id')
+        state=self._connection_notices.get(key)
+        if state is None or (state['session'] is not None and state['session']!=session):
+            state={'session':session,'retry':False,'ack':None,'recovered':False}
+            if len(self._connection_notices)>=32:self._connection_notices.pop(next(iter(self._connection_notices)))
+            self._connection_notices[key]=state
+        elif state['session'] is None:state['session']=session
+        status=run.get('status')
+        if status=='expired':
+            return str(l10n.tr('Delivery window expired. Finish is unconfirmed; retries stopped. A complete report for this run can no longer be obtained.'))
+        if status=='failed' and run.get('failure_reason')=='delivery_failed':
+            return str(l10n.tr('The server refused further delivery. Finish is unconfirmed; retries stopped.'))
+        if status=='retrying' or run.get('retry_pending'):
+            state.update(retry=True,ack=run.get('last_ack'),recovered=False)
+            return str(l10n.tr('Connection interrupted; delivery retries continue.'))
+        if (state['retry'] and run.get('last_ack') is not None and run.get('last_ack')!=state['ack']
+                and status in ('active','finished')):
+            state.update(retry=False,recovered=True)
+        if state['recovered']:
+            return str(l10n.tr('Connection restored; delivery resumed.'))
+        return ''
 
     def add_to(self, tabs):
         l10n.tab(tabs, self, l10n.tr('Validator'))

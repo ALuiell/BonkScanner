@@ -1,0 +1,1845 @@
+[
+  {
+    "name": "mixed",
+    "summary": {
+      "sessionId": "c7d968c9-60e1-410a-a91b-c634471fb27b",
+      "createdAt": "2026-11-10T12:00:00Z",
+      "updatedAt": "2026-11-10T12:00:00Z",
+      "finishedAt": "2026-11-10T12:00:00Z",
+      "coverage": {
+        "environment": {
+          "status": "complete",
+          "checks": 1,
+          "failed": 0,
+          "unresolved": 0,
+          "lastSuccessOffsetMs": 15000
+        },
+        "processAccess": {
+          "status": "complete",
+          "checks": 1,
+          "failed": 0,
+          "unresolved": 0,
+          "lastSuccessOffsetMs": 15000
+        },
+        "fileIntegrity": {
+          "status": "complete",
+          "checks": 1,
+          "failed": 0,
+          "unresolved": 0,
+          "lastSuccessOffsetMs": 15000
+        }
+      },
+      "assessment": {
+        "status": "inconclusive",
+        "reasons": [
+          "process_access_observed"
+        ]
+      },
+      "sessionState": "completed",
+      "closedReason": "run_ended",
+      "rules": {
+        "registryVersion": "9000",
+        "catalogueVersion": "7",
+        "assessmentVersion": "19",
+        "fileReferenceVersion": "steam-21750826-1",
+        "catalogueRevision": "policy42-2"
+      },
+      "observedThroughMs": 15000,
+      "policyVersion": "1",
+      "channelAssessments": {
+        "environment": {
+          "status": "no_findings",
+          "reasons": []
+        },
+        "processAccess": {
+          "status": "inconclusive",
+          "reasons": [
+            "unresolved_owner"
+          ],
+          "findings": []
+        },
+        "fileIntegrity": {
+          "status": "no_findings",
+          "reasons": [],
+          "expected": 13,
+          "matched": 13,
+          "retainedFindings": [],
+          "latest": [
+            {
+              "manifestKey": "game_exe",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "game_assembly",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "il2cpp_metadata",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "baselib",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "unity_player",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "unity_crash_handler",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "d3d12_core",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "discord_game_sdk",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "steam_api64",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "rewired_directinput_x64",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "rewired_wgi_x64",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "rewired_directinput_arm64",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "rewired_wgi_arm64",
+              "result": "matched"
+            }
+          ]
+        }
+      },
+      "sensorQuality": {
+        "etw": {
+          "level": "full",
+          "reason": "etw_complete",
+          "observationPercent": 100.0,
+          "longestGapMs": 0,
+          "gapCount": 0,
+          "eventsLost": 0,
+          "buffersLost": 0,
+          "recordsDropped": 0
+        },
+        "security4663": {
+          "level": "full",
+          "reason": "audit_period_collection_complete"
+        },
+        "boundaries": {
+          "level": "full",
+          "reason": "run_boundaries_confirmed"
+        },
+        "census": {
+          "level": "full",
+          "reason": "census_snapshot_checks_succeeded"
+        },
+        "environment": {
+          "level": "full",
+          "reason": "environment_checked"
+        },
+        "files": {
+          "level": "full",
+          "reason": "reference_files_checked"
+        }
+      },
+      "observationPeriod": {
+        "periodId": "17941103-0345-400a-8e17-d981d910b2d3",
+        "restoration": "active",
+        "reviewReasons": [],
+        "lateCount": 0,
+        "lateOmitted": 0
+      },
+      "scannerVersion": "2.2.8",
+      "observerVersion": "1.0.0",
+      "gameBuild": "1.0.69",
+      "freshness": "closed"
+    },
+    "result": {
+      "projectionVersion": "5",
+      "sessionId": "c7d968c9-60e1-410a-a91b-c634471fb27b",
+      "assessmentVersion": "19",
+      "sessionState": "completed",
+      "lifecycle": "report_ready",
+      "closedReason": "run_ended",
+      "finishedAt": "2026-11-10T12:00:00Z",
+      "updatedAt": "2026-11-10T12:00:00Z",
+      "observation": {
+        "sufficient": true,
+        "reasons": [],
+        "channels": {
+          "etw": {
+            "level": "full",
+            "reason": "etw_complete",
+            "observationPercent": 100.0,
+            "longestGapMs": 0,
+            "gapCount": 0,
+            "eventsLost": 0,
+            "buffersLost": 0,
+            "recordsDropped": 0
+          },
+          "security4663": {
+            "level": "full",
+            "reason": "audit_period_collection_complete"
+          },
+          "boundaries": {
+            "level": "full",
+            "reason": "run_boundaries_confirmed"
+          },
+          "census": {
+            "level": "full",
+            "reason": "census_snapshot_checks_succeeded"
+          },
+          "environment": {
+            "level": "full",
+            "reason": "environment_checked"
+          },
+          "files": {
+            "level": "full",
+            "reason": "reference_files_checked"
+          }
+        }
+      },
+      "activity": {
+        "status": "review",
+        "attribution": "review",
+        "channels": {
+          "processAccess": "review",
+          "environment": "no_findings",
+          "fileIntegrity": "no_findings"
+        },
+        "requestedRights": [],
+        "grantedRights": [],
+        "exercisedRights": [
+          "read_memory",
+          "write_memory"
+        ],
+        "security": {
+          "readThrough": "exhausted",
+          "reads": 1,
+          "writes": 2,
+          "moduleReads": 0,
+          "carriedUnknown": 0,
+          "sharedPrevious": 0,
+          "detailOmitted": 0,
+          "issues": [],
+          "claimsConsistent": true,
+          "verifiedExpected": [],
+          "residualScope": "unknown",
+          "unresolvedCurrentReads": null,
+          "unresolvedCarriedReads": null
+        },
+        "findings": []
+      },
+      "imageLoad": {
+        "status": "observed",
+        "negotiated": true,
+        "routeStatus": "reported_observed",
+        "observedThroughMs": 15000,
+        "confirmedRunEndMs": 15000,
+        "terminalUncertaintyMs": 0,
+        "loaded": 0,
+        "unloaded": 0,
+        "retainedModuleGroups": 0,
+        "positiveEvidence": false,
+        "loss": {
+          "modulesOmitted": 0,
+          "dropped": 0,
+          "decodeErrors": 0,
+          "unassigned": 0
+        }
+      },
+      "eligibility": {
+        "status": "not_favorable",
+        "assessmentStatus": "inconclusive",
+        "reasons": [
+          "process_access_observed",
+          "activity_requires_review"
+        ],
+        "quality": null
+      },
+      "processOperations": {
+        "reads": {
+          "total": 1,
+          "assigned": 1,
+          "unassigned": 0,
+          "permitted": 1,
+          "denied": 0,
+          "unexplained": 0
+        },
+        "writes": {
+          "total": 2,
+          "assigned": 1,
+          "unassigned": 1,
+          "permitted": 1,
+          "denied": 0,
+          "unexplained": 1
+        },
+        "version": 1,
+        "baseProjectionVersion": "1",
+        "baseExercisedRights": [
+          "write_memory"
+        ]
+      }
+    },
+    "expected": {
+      "reads": {
+        "total": 1,
+        "permitted": 1,
+        "denied": 0,
+        "unexplained": 0
+      },
+      "writes": {
+        "total": 2,
+        "permitted": 1,
+        "denied": 0,
+        "unexplained": 1
+      }
+    }
+  },
+  {
+    "name": "all",
+    "summary": {
+      "sessionId": "83911dda-1436-45d3-8e51-e00fc5a025f8",
+      "createdAt": "2026-11-10T12:00:00Z",
+      "updatedAt": "2026-11-10T12:00:00Z",
+      "finishedAt": "2026-11-10T12:00:00Z",
+      "coverage": {
+        "environment": {
+          "status": "complete",
+          "checks": 1,
+          "failed": 0,
+          "unresolved": 0,
+          "lastSuccessOffsetMs": 15000
+        },
+        "processAccess": {
+          "status": "complete",
+          "checks": 1,
+          "failed": 0,
+          "unresolved": 0,
+          "lastSuccessOffsetMs": 15000
+        },
+        "fileIntegrity": {
+          "status": "complete",
+          "checks": 1,
+          "failed": 0,
+          "unresolved": 0,
+          "lastSuccessOffsetMs": 15000
+        }
+      },
+      "assessment": {
+        "status": "no_findings",
+        "reasons": [],
+        "quality": "full"
+      },
+      "sessionState": "completed",
+      "closedReason": "run_ended",
+      "rules": {
+        "registryVersion": "9000",
+        "catalogueVersion": "7",
+        "assessmentVersion": "19",
+        "fileReferenceVersion": "steam-21750826-1",
+        "catalogueRevision": "policy42-3"
+      },
+      "observedThroughMs": 15000,
+      "policyVersion": "1",
+      "channelAssessments": {
+        "environment": {
+          "status": "no_findings",
+          "reasons": []
+        },
+        "processAccess": {
+          "status": "no_findings",
+          "reasons": [],
+          "findings": []
+        },
+        "fileIntegrity": {
+          "status": "no_findings",
+          "reasons": [],
+          "expected": 13,
+          "matched": 13,
+          "retainedFindings": [],
+          "latest": [
+            {
+              "manifestKey": "game_exe",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "game_assembly",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "il2cpp_metadata",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "baselib",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "unity_player",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "unity_crash_handler",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "d3d12_core",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "discord_game_sdk",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "steam_api64",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "rewired_directinput_x64",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "rewired_wgi_x64",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "rewired_directinput_arm64",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "rewired_wgi_arm64",
+              "result": "matched"
+            }
+          ]
+        }
+      },
+      "sensorQuality": {
+        "etw": {
+          "level": "full",
+          "reason": "etw_complete",
+          "observationPercent": 100.0,
+          "longestGapMs": 0,
+          "gapCount": 0,
+          "eventsLost": 0,
+          "buffersLost": 0,
+          "recordsDropped": 0
+        },
+        "security4663": {
+          "level": "full",
+          "reason": "audit_period_collection_complete"
+        },
+        "boundaries": {
+          "level": "full",
+          "reason": "run_boundaries_confirmed"
+        },
+        "census": {
+          "level": "full",
+          "reason": "census_snapshot_checks_succeeded"
+        },
+        "environment": {
+          "level": "full",
+          "reason": "environment_checked"
+        },
+        "files": {
+          "level": "full",
+          "reason": "reference_files_checked"
+        }
+      },
+      "observationPeriod": {
+        "periodId": "cb6f2cc9-2e8c-4aae-b5ca-e21298a6a2a5",
+        "restoration": "active",
+        "reviewReasons": [],
+        "lateCount": 0,
+        "lateOmitted": 0
+      },
+      "scannerVersion": "2.2.8",
+      "observerVersion": "1.0.0",
+      "gameBuild": "1.0.69",
+      "freshness": "closed"
+    },
+    "result": {
+      "projectionVersion": "5",
+      "sessionId": "83911dda-1436-45d3-8e51-e00fc5a025f8",
+      "assessmentVersion": "19",
+      "sessionState": "completed",
+      "lifecycle": "report_ready",
+      "closedReason": "run_ended",
+      "finishedAt": "2026-11-10T12:00:00Z",
+      "updatedAt": "2026-11-10T12:00:00Z",
+      "observation": {
+        "sufficient": true,
+        "reasons": [],
+        "channels": {
+          "etw": {
+            "level": "full",
+            "reason": "etw_complete",
+            "observationPercent": 100.0,
+            "longestGapMs": 0,
+            "gapCount": 0,
+            "eventsLost": 0,
+            "buffersLost": 0,
+            "recordsDropped": 0
+          },
+          "security4663": {
+            "level": "full",
+            "reason": "audit_period_collection_complete"
+          },
+          "boundaries": {
+            "level": "full",
+            "reason": "run_boundaries_confirmed"
+          },
+          "census": {
+            "level": "full",
+            "reason": "census_snapshot_checks_succeeded"
+          },
+          "environment": {
+            "level": "full",
+            "reason": "environment_checked"
+          },
+          "files": {
+            "level": "full",
+            "reason": "reference_files_checked"
+          }
+        }
+      },
+      "activity": {
+        "status": "no_findings",
+        "attribution": "resolved",
+        "channels": {
+          "processAccess": "use_observed",
+          "environment": "no_findings",
+          "fileIntegrity": "no_findings"
+        },
+        "requestedRights": [],
+        "grantedRights": [],
+        "exercisedRights": [
+          "read_memory",
+          "write_memory"
+        ],
+        "security": {
+          "readThrough": "exhausted",
+          "reads": 1,
+          "writes": 2,
+          "moduleReads": 0,
+          "carriedUnknown": 0,
+          "sharedPrevious": 0,
+          "detailOmitted": 0,
+          "issues": [],
+          "claimsConsistent": true,
+          "verifiedExpected": [],
+          "residualScope": "none",
+          "unresolvedCurrentReads": 0,
+          "unresolvedCarriedReads": 0
+        },
+        "findings": []
+      },
+      "imageLoad": {
+        "status": "observed",
+        "negotiated": true,
+        "routeStatus": "reported_observed",
+        "observedThroughMs": 15000,
+        "confirmedRunEndMs": 15000,
+        "terminalUncertaintyMs": 0,
+        "loaded": 0,
+        "unloaded": 0,
+        "retainedModuleGroups": 0,
+        "positiveEvidence": false,
+        "loss": {
+          "modulesOmitted": 0,
+          "dropped": 0,
+          "decodeErrors": 0,
+          "unassigned": 0
+        }
+      },
+      "eligibility": {
+        "status": "favorable",
+        "assessmentStatus": "no_findings",
+        "reasons": [],
+        "quality": "full"
+      },
+      "processOperations": {
+        "reads": {
+          "total": 1,
+          "assigned": 1,
+          "unassigned": 0,
+          "permitted": 1,
+          "denied": 0,
+          "unexplained": 0
+        },
+        "writes": {
+          "total": 2,
+          "assigned": 2,
+          "unassigned": 0,
+          "permitted": 2,
+          "denied": 0,
+          "unexplained": 0
+        },
+        "version": 1,
+        "baseProjectionVersion": "1",
+        "baseExercisedRights": []
+      }
+    },
+    "expected": {
+      "reads": {
+        "total": 1,
+        "permitted": 1,
+        "denied": 0,
+        "unexplained": 0
+      },
+      "writes": {
+        "total": 2,
+        "permitted": 2,
+        "denied": 0,
+        "unexplained": 0
+      }
+    }
+  },
+  {
+    "name": "none",
+    "summary": {
+      "sessionId": "228806c0-d6fb-472a-b57f-5f96cfada93a",
+      "createdAt": "2026-11-10T12:00:00Z",
+      "updatedAt": "2026-11-10T12:00:00Z",
+      "finishedAt": "2026-11-10T12:00:00Z",
+      "coverage": {
+        "environment": {
+          "status": "complete",
+          "checks": 1,
+          "failed": 0,
+          "unresolved": 0,
+          "lastSuccessOffsetMs": 15000
+        },
+        "processAccess": {
+          "status": "complete",
+          "checks": 1,
+          "failed": 0,
+          "unresolved": 0,
+          "lastSuccessOffsetMs": 15000
+        },
+        "fileIntegrity": {
+          "status": "complete",
+          "checks": 1,
+          "failed": 0,
+          "unresolved": 0,
+          "lastSuccessOffsetMs": 15000
+        }
+      },
+      "assessment": {
+        "status": "inconclusive",
+        "reasons": [
+          "process_access_observed"
+        ]
+      },
+      "sessionState": "completed",
+      "closedReason": "run_ended",
+      "rules": {
+        "registryVersion": "9000",
+        "catalogueVersion": "7",
+        "assessmentVersion": "19",
+        "fileReferenceVersion": "steam-21750826-1",
+        "catalogueRevision": "policy42-4"
+      },
+      "observedThroughMs": 15000,
+      "policyVersion": "1",
+      "channelAssessments": {
+        "environment": {
+          "status": "no_findings",
+          "reasons": []
+        },
+        "processAccess": {
+          "status": "inconclusive",
+          "reasons": [
+            "unresolved_owner"
+          ],
+          "findings": []
+        },
+        "fileIntegrity": {
+          "status": "no_findings",
+          "reasons": [],
+          "expected": 13,
+          "matched": 13,
+          "retainedFindings": [],
+          "latest": [
+            {
+              "manifestKey": "game_exe",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "game_assembly",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "il2cpp_metadata",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "baselib",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "unity_player",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "unity_crash_handler",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "d3d12_core",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "discord_game_sdk",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "steam_api64",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "rewired_directinput_x64",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "rewired_wgi_x64",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "rewired_directinput_arm64",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "rewired_wgi_arm64",
+              "result": "matched"
+            }
+          ]
+        }
+      },
+      "sensorQuality": {
+        "etw": {
+          "level": "full",
+          "reason": "etw_complete",
+          "observationPercent": 100.0,
+          "longestGapMs": 0,
+          "gapCount": 0,
+          "eventsLost": 0,
+          "buffersLost": 0,
+          "recordsDropped": 0
+        },
+        "security4663": {
+          "level": "full",
+          "reason": "audit_period_collection_complete"
+        },
+        "boundaries": {
+          "level": "full",
+          "reason": "run_boundaries_confirmed"
+        },
+        "census": {
+          "level": "full",
+          "reason": "census_snapshot_checks_succeeded"
+        },
+        "environment": {
+          "level": "full",
+          "reason": "environment_checked"
+        },
+        "files": {
+          "level": "full",
+          "reason": "reference_files_checked"
+        }
+      },
+      "observationPeriod": {
+        "periodId": "2d1574d5-5329-44b2-b23f-5d86ecf8e5cd",
+        "restoration": "active",
+        "reviewReasons": [],
+        "lateCount": 0,
+        "lateOmitted": 0
+      },
+      "scannerVersion": "2.2.8",
+      "observerVersion": "1.0.0",
+      "gameBuild": "1.0.69",
+      "freshness": "closed"
+    },
+    "result": {
+      "projectionVersion": "5",
+      "sessionId": "228806c0-d6fb-472a-b57f-5f96cfada93a",
+      "assessmentVersion": "19",
+      "sessionState": "completed",
+      "lifecycle": "report_ready",
+      "closedReason": "run_ended",
+      "finishedAt": "2026-11-10T12:00:00Z",
+      "updatedAt": "2026-11-10T12:00:00Z",
+      "observation": {
+        "sufficient": true,
+        "reasons": [],
+        "channels": {
+          "etw": {
+            "level": "full",
+            "reason": "etw_complete",
+            "observationPercent": 100.0,
+            "longestGapMs": 0,
+            "gapCount": 0,
+            "eventsLost": 0,
+            "buffersLost": 0,
+            "recordsDropped": 0
+          },
+          "security4663": {
+            "level": "full",
+            "reason": "audit_period_collection_complete"
+          },
+          "boundaries": {
+            "level": "full",
+            "reason": "run_boundaries_confirmed"
+          },
+          "census": {
+            "level": "full",
+            "reason": "census_snapshot_checks_succeeded"
+          },
+          "environment": {
+            "level": "full",
+            "reason": "environment_checked"
+          },
+          "files": {
+            "level": "full",
+            "reason": "reference_files_checked"
+          }
+        }
+      },
+      "activity": {
+        "status": "review",
+        "attribution": "review",
+        "channels": {
+          "processAccess": "review",
+          "environment": "no_findings",
+          "fileIntegrity": "no_findings"
+        },
+        "requestedRights": [],
+        "grantedRights": [],
+        "exercisedRights": [
+          "read_memory",
+          "write_memory"
+        ],
+        "security": {
+          "readThrough": "exhausted",
+          "reads": 1,
+          "writes": 2,
+          "moduleReads": 0,
+          "carriedUnknown": 0,
+          "sharedPrevious": 0,
+          "detailOmitted": 0,
+          "issues": [],
+          "claimsConsistent": true,
+          "verifiedExpected": [],
+          "residualScope": "unknown",
+          "unresolvedCurrentReads": null,
+          "unresolvedCarriedReads": null
+        },
+        "findings": []
+      },
+      "imageLoad": {
+        "status": "observed",
+        "negotiated": true,
+        "routeStatus": "reported_observed",
+        "observedThroughMs": 15000,
+        "confirmedRunEndMs": 15000,
+        "terminalUncertaintyMs": 0,
+        "loaded": 0,
+        "unloaded": 0,
+        "retainedModuleGroups": 0,
+        "positiveEvidence": false,
+        "loss": {
+          "modulesOmitted": 0,
+          "dropped": 0,
+          "decodeErrors": 0,
+          "unassigned": 0
+        }
+      },
+      "eligibility": {
+        "status": "not_favorable",
+        "assessmentStatus": "inconclusive",
+        "reasons": [
+          "process_access_observed",
+          "activity_requires_review"
+        ],
+        "quality": null
+      },
+      "processOperations": {
+        "reads": {
+          "total": 1,
+          "assigned": 0,
+          "unassigned": 1,
+          "permitted": 0,
+          "denied": 0,
+          "unexplained": 1
+        },
+        "writes": {
+          "total": 2,
+          "assigned": 0,
+          "unassigned": 2,
+          "permitted": 0,
+          "denied": 0,
+          "unexplained": 2
+        },
+        "version": 1,
+        "baseProjectionVersion": "1",
+        "baseExercisedRights": [
+          "read_memory",
+          "write_memory"
+        ]
+      }
+    },
+    "expected": {
+      "reads": {
+        "total": 1,
+        "permitted": 0,
+        "denied": 0,
+        "unexplained": 1
+      },
+      "writes": {
+        "total": 2,
+        "permitted": 0,
+        "denied": 0,
+        "unexplained": 2
+      }
+    }
+  },
+  {
+    "name": "denied",
+    "summary": {
+      "sessionId": "a93b48b2-99e0-49e2-a354-386c90fe97b5",
+      "createdAt": "2026-11-10T12:00:00Z",
+      "updatedAt": "2026-11-10T12:00:00Z",
+      "finishedAt": "2026-11-10T12:00:00Z",
+      "coverage": {
+        "environment": {
+          "status": "complete",
+          "checks": 1,
+          "failed": 0,
+          "unresolved": 0,
+          "lastSuccessOffsetMs": 15000
+        },
+        "processAccess": {
+          "status": "complete",
+          "checks": 1,
+          "failed": 0,
+          "unresolved": 0,
+          "lastSuccessOffsetMs": 15000
+        },
+        "fileIntegrity": {
+          "status": "complete",
+          "checks": 1,
+          "failed": 0,
+          "unresolved": 0,
+          "lastSuccessOffsetMs": 15000
+        }
+      },
+      "assessment": {
+        "status": "inconclusive",
+        "reasons": [
+          "process_access_observed"
+        ]
+      },
+      "sessionState": "completed",
+      "closedReason": "run_ended",
+      "rules": {
+        "registryVersion": "9000",
+        "catalogueVersion": "7",
+        "assessmentVersion": "19",
+        "fileReferenceVersion": "steam-21750826-1",
+        "catalogueRevision": "policy42-5"
+      },
+      "observedThroughMs": 15000,
+      "policyVersion": "1",
+      "channelAssessments": {
+        "environment": {
+          "status": "no_findings",
+          "reasons": []
+        },
+        "processAccess": {
+          "status": "inconclusive",
+          "reasons": [
+            "unresolved_owner"
+          ],
+          "findings": []
+        },
+        "fileIntegrity": {
+          "status": "no_findings",
+          "reasons": [],
+          "expected": 13,
+          "matched": 13,
+          "retainedFindings": [],
+          "latest": [
+            {
+              "manifestKey": "game_exe",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "game_assembly",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "il2cpp_metadata",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "baselib",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "unity_player",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "unity_crash_handler",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "d3d12_core",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "discord_game_sdk",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "steam_api64",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "rewired_directinput_x64",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "rewired_wgi_x64",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "rewired_directinput_arm64",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "rewired_wgi_arm64",
+              "result": "matched"
+            }
+          ]
+        }
+      },
+      "sensorQuality": {
+        "etw": {
+          "level": "full",
+          "reason": "etw_complete",
+          "observationPercent": 100.0,
+          "longestGapMs": 0,
+          "gapCount": 0,
+          "eventsLost": 0,
+          "buffersLost": 0,
+          "recordsDropped": 0
+        },
+        "security4663": {
+          "level": "full",
+          "reason": "audit_period_collection_complete"
+        },
+        "boundaries": {
+          "level": "full",
+          "reason": "run_boundaries_confirmed"
+        },
+        "census": {
+          "level": "full",
+          "reason": "census_snapshot_checks_succeeded"
+        },
+        "environment": {
+          "level": "full",
+          "reason": "environment_checked"
+        },
+        "files": {
+          "level": "full",
+          "reason": "reference_files_checked"
+        }
+      },
+      "observationPeriod": {
+        "periodId": "c60ec97d-dc0c-44b9-983c-7447c7287528",
+        "restoration": "active",
+        "reviewReasons": [],
+        "lateCount": 0,
+        "lateOmitted": 0
+      },
+      "scannerVersion": "2.2.8",
+      "observerVersion": "1.0.0",
+      "gameBuild": "1.0.69",
+      "freshness": "closed"
+    },
+    "result": {
+      "projectionVersion": "5",
+      "sessionId": "a93b48b2-99e0-49e2-a354-386c90fe97b5",
+      "assessmentVersion": "19",
+      "sessionState": "completed",
+      "lifecycle": "report_ready",
+      "closedReason": "run_ended",
+      "finishedAt": "2026-11-10T12:00:00Z",
+      "updatedAt": "2026-11-10T12:00:00Z",
+      "observation": {
+        "sufficient": true,
+        "reasons": [],
+        "channels": {
+          "etw": {
+            "level": "full",
+            "reason": "etw_complete",
+            "observationPercent": 100.0,
+            "longestGapMs": 0,
+            "gapCount": 0,
+            "eventsLost": 0,
+            "buffersLost": 0,
+            "recordsDropped": 0
+          },
+          "security4663": {
+            "level": "full",
+            "reason": "audit_period_collection_complete"
+          },
+          "boundaries": {
+            "level": "full",
+            "reason": "run_boundaries_confirmed"
+          },
+          "census": {
+            "level": "full",
+            "reason": "census_snapshot_checks_succeeded"
+          },
+          "environment": {
+            "level": "full",
+            "reason": "environment_checked"
+          },
+          "files": {
+            "level": "full",
+            "reason": "reference_files_checked"
+          }
+        }
+      },
+      "activity": {
+        "status": "review",
+        "attribution": "review",
+        "channels": {
+          "processAccess": "review",
+          "environment": "no_findings",
+          "fileIntegrity": "no_findings"
+        },
+        "requestedRights": [],
+        "grantedRights": [],
+        "exercisedRights": [
+          "read_memory",
+          "write_memory"
+        ],
+        "security": {
+          "readThrough": "exhausted",
+          "reads": 1,
+          "writes": 2,
+          "moduleReads": 0,
+          "carriedUnknown": 0,
+          "sharedPrevious": 0,
+          "detailOmitted": 0,
+          "issues": [],
+          "claimsConsistent": true,
+          "verifiedExpected": [],
+          "residualScope": "unknown",
+          "unresolvedCurrentReads": null,
+          "unresolvedCarriedReads": null
+        },
+        "findings": []
+      },
+      "imageLoad": {
+        "status": "observed",
+        "negotiated": true,
+        "routeStatus": "reported_observed",
+        "observedThroughMs": 15000,
+        "confirmedRunEndMs": 15000,
+        "terminalUncertaintyMs": 0,
+        "loaded": 0,
+        "unloaded": 0,
+        "retainedModuleGroups": 0,
+        "positiveEvidence": false,
+        "loss": {
+          "modulesOmitted": 0,
+          "dropped": 0,
+          "decodeErrors": 0,
+          "unassigned": 0
+        }
+      },
+      "eligibility": {
+        "status": "not_favorable",
+        "assessmentStatus": "inconclusive",
+        "reasons": [
+          "process_access_observed",
+          "activity_requires_review"
+        ],
+        "quality": null
+      },
+      "processOperations": {
+        "reads": {
+          "total": 1,
+          "assigned": 1,
+          "unassigned": 0,
+          "permitted": 0,
+          "denied": 1,
+          "unexplained": 0
+        },
+        "writes": {
+          "total": 2,
+          "assigned": 1,
+          "unassigned": 1,
+          "permitted": 0,
+          "denied": 1,
+          "unexplained": 1
+        },
+        "version": 1,
+        "baseProjectionVersion": "1",
+        "baseExercisedRights": [
+          "read_memory",
+          "write_memory"
+        ]
+      }
+    },
+    "expected": {
+      "reads": {
+        "total": 1,
+        "permitted": 0,
+        "denied": 1,
+        "unexplained": 0
+      },
+      "writes": {
+        "total": 2,
+        "permitted": 0,
+        "denied": 1,
+        "unexplained": 1
+      }
+    }
+  },
+  {
+    "name": "rounded",
+    "summary": {
+      "sessionId": "7ff3ea64-1ba4-4d08-9670-31117b9c243c",
+      "createdAt": "2026-11-10T12:00:00Z",
+      "updatedAt": "2026-11-10T12:00:00Z",
+      "finishedAt": "2026-11-10T12:00:00Z",
+      "coverage": {
+        "environment": {
+          "status": "complete",
+          "checks": 1,
+          "failed": 0,
+          "unresolved": 0,
+          "lastSuccessOffsetMs": 600000
+        },
+        "processAccess": {
+          "status": "partial",
+          "checks": 1,
+          "failed": 0,
+          "unresolved": 0,
+          "lastSuccessOffsetMs": 600000
+        },
+        "fileIntegrity": {
+          "status": "complete",
+          "checks": 1,
+          "failed": 0,
+          "unresolved": 0,
+          "lastSuccessOffsetMs": 600000
+        }
+      },
+      "assessment": {
+        "status": "inconclusive",
+        "reasons": [
+          "coverage_partial",
+          "observation_gap"
+        ]
+      },
+      "sessionState": "completed",
+      "closedReason": "run_ended",
+      "rules": {
+        "registryVersion": "9000",
+        "catalogueVersion": "7",
+        "assessmentVersion": "19",
+        "fileReferenceVersion": "steam-21750826-1",
+        "catalogueRevision": "policy42-6"
+      },
+      "observedThroughMs": 600000,
+      "policyVersion": "1",
+      "channelAssessments": {
+        "environment": {
+          "status": "no_findings",
+          "reasons": []
+        },
+        "processAccess": {
+          "status": "inconclusive",
+          "reasons": [
+            "observation_gap",
+            "coverage_partial"
+          ],
+          "findings": [],
+          "hasUsableEvidence": true
+        },
+        "fileIntegrity": {
+          "status": "no_findings",
+          "reasons": [],
+          "expected": 13,
+          "matched": 13,
+          "retainedFindings": [],
+          "latest": [
+            {
+              "manifestKey": "game_exe",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "game_assembly",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "il2cpp_metadata",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "baselib",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "unity_player",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "unity_crash_handler",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "d3d12_core",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "discord_game_sdk",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "steam_api64",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "rewired_directinput_x64",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "rewired_wgi_x64",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "rewired_directinput_arm64",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "rewired_wgi_arm64",
+              "result": "matched"
+            }
+          ]
+        }
+      },
+      "sensorQuality": {
+        "etw": {
+          "level": "limited",
+          "reason": "etw_events_unaccounted",
+          "observationPercent": 100.0,
+          "longestGapMs": 1,
+          "gapCount": 1,
+          "eventsLost": 2,
+          "buffersLost": 1,
+          "recordsDropped": 3
+        },
+        "security4663": {
+          "level": "full",
+          "reason": "audit_period_collection_complete"
+        },
+        "boundaries": {
+          "level": "full",
+          "reason": "run_boundaries_confirmed"
+        },
+        "census": {
+          "level": "full",
+          "reason": "census_snapshot_checks_succeeded"
+        },
+        "environment": {
+          "level": "full",
+          "reason": "environment_checked"
+        },
+        "files": {
+          "level": "full",
+          "reason": "reference_files_checked"
+        }
+      },
+      "observationPeriod": {
+        "periodId": "13684341-9afc-4470-aeeb-f63c9f76b908",
+        "restoration": "active",
+        "reviewReasons": [],
+        "lateCount": 0,
+        "lateOmitted": 0
+      },
+      "scannerVersion": "2.2.8",
+      "observerVersion": "1.0.0",
+      "gameBuild": "1.0.69",
+      "freshness": "closed"
+    },
+    "result": {
+      "projectionVersion": "5",
+      "sessionId": "7ff3ea64-1ba4-4d08-9670-31117b9c243c",
+      "assessmentVersion": "19",
+      "sessionState": "completed",
+      "lifecycle": "report_ready",
+      "closedReason": "run_ended",
+      "finishedAt": "2026-11-10T12:00:00Z",
+      "updatedAt": "2026-11-10T12:00:00Z",
+      "observation": {
+        "sufficient": false,
+        "reasons": [
+          "etw:etw_events_unaccounted"
+        ],
+        "channels": {
+          "etw": {
+            "level": "limited",
+            "reason": "etw_events_unaccounted",
+            "observationPercent": 100.0,
+            "longestGapMs": 1,
+            "gapCount": 1,
+            "eventsLost": 2,
+            "buffersLost": 1,
+            "recordsDropped": 3
+          },
+          "security4663": {
+            "level": "full",
+            "reason": "audit_period_collection_complete"
+          },
+          "boundaries": {
+            "level": "full",
+            "reason": "run_boundaries_confirmed"
+          },
+          "census": {
+            "level": "full",
+            "reason": "census_snapshot_checks_succeeded"
+          },
+          "environment": {
+            "level": "full",
+            "reason": "environment_checked"
+          },
+          "files": {
+            "level": "full",
+            "reason": "reference_files_checked"
+          }
+        }
+      },
+      "activity": {
+        "status": "no_findings",
+        "attribution": "resolved",
+        "channels": {
+          "processAccess": "use_observed",
+          "environment": "no_findings",
+          "fileIntegrity": "no_findings"
+        },
+        "requestedRights": [],
+        "grantedRights": [],
+        "exercisedRights": [
+          "read_memory",
+          "write_memory"
+        ],
+        "security": {
+          "readThrough": "exhausted",
+          "reads": 1,
+          "writes": 2,
+          "moduleReads": 0,
+          "carriedUnknown": 0,
+          "sharedPrevious": 0,
+          "detailOmitted": 0,
+          "issues": [],
+          "claimsConsistent": true,
+          "verifiedExpected": [],
+          "residualScope": "none",
+          "unresolvedCurrentReads": 0,
+          "unresolvedCarriedReads": 0
+        },
+        "findings": []
+      },
+      "imageLoad": {
+        "status": "observed",
+        "negotiated": true,
+        "routeStatus": "reported_observed",
+        "observedThroughMs": 15000,
+        "confirmedRunEndMs": 600000,
+        "terminalUncertaintyMs": 585000,
+        "loaded": 0,
+        "unloaded": 0,
+        "retainedModuleGroups": 0,
+        "positiveEvidence": false,
+        "loss": {
+          "modulesOmitted": 0,
+          "dropped": 0,
+          "decodeErrors": 0,
+          "unassigned": 0
+        }
+      },
+      "eligibility": {
+        "status": "not_favorable",
+        "assessmentStatus": "inconclusive",
+        "reasons": [
+          "coverage_partial",
+          "observation_gap",
+          "etw:etw_events_unaccounted"
+        ],
+        "quality": null
+      },
+      "processOperations": {
+        "reads": {
+          "total": 1,
+          "assigned": 1,
+          "unassigned": 0,
+          "permitted": 1,
+          "denied": 0,
+          "unexplained": 0
+        },
+        "writes": {
+          "total": 2,
+          "assigned": 2,
+          "unassigned": 0,
+          "permitted": 2,
+          "denied": 0,
+          "unexplained": 0
+        },
+        "version": 1,
+        "baseProjectionVersion": "1",
+        "baseExercisedRights": []
+      }
+    },
+    "expected": {
+      "reads": {
+        "total": 1,
+        "permitted": 1,
+        "denied": 0,
+        "unexplained": 0
+      },
+      "writes": {
+        "total": 2,
+        "permitted": 2,
+        "denied": 0,
+        "unexplained": 0
+      }
+    }
+  },
+  {
+    "name": "unknown",
+    "summary": {
+      "sessionId": "62036751-2878-4950-a8ca-27adeb44ef7e",
+      "createdAt": "2026-11-10T12:00:00Z",
+      "updatedAt": "2026-11-10T12:00:00Z",
+      "finishedAt": "2026-11-10T12:00:00Z",
+      "coverage": {
+        "environment": {
+          "status": "complete",
+          "checks": 1,
+          "failed": 0,
+          "unresolved": 0,
+          "lastSuccessOffsetMs": 15000
+        },
+        "processAccess": {
+          "status": "partial",
+          "checks": 1,
+          "failed": 0,
+          "unresolved": 0,
+          "lastSuccessOffsetMs": 15000
+        },
+        "fileIntegrity": {
+          "status": "complete",
+          "checks": 1,
+          "failed": 0,
+          "unresolved": 0,
+          "lastSuccessOffsetMs": 15000
+        }
+      },
+      "assessment": {
+        "status": "inconclusive",
+        "reasons": [
+          "coverage_partial",
+          "coverage_unknown"
+        ]
+      },
+      "sessionState": "completed",
+      "closedReason": "run_ended",
+      "rules": {
+        "registryVersion": "9000",
+        "catalogueVersion": "7",
+        "assessmentVersion": "19",
+        "fileReferenceVersion": "steam-21750826-1",
+        "catalogueRevision": "policy42-7"
+      },
+      "observedThroughMs": 15000,
+      "policyVersion": "1",
+      "channelAssessments": {
+        "environment": {
+          "status": "no_findings",
+          "reasons": []
+        },
+        "processAccess": {
+          "status": "inconclusive",
+          "reasons": [
+            "direct_open_unavailable",
+            "coverage_partial"
+          ],
+          "findings": []
+        },
+        "fileIntegrity": {
+          "status": "no_findings",
+          "reasons": [],
+          "expected": 13,
+          "matched": 13,
+          "retainedFindings": [],
+          "latest": [
+            {
+              "manifestKey": "game_exe",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "game_assembly",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "il2cpp_metadata",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "baselib",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "unity_player",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "unity_crash_handler",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "d3d12_core",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "discord_game_sdk",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "steam_api64",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "rewired_directinput_x64",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "rewired_wgi_x64",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "rewired_directinput_arm64",
+              "result": "matched"
+            },
+            {
+              "manifestKey": "rewired_wgi_arm64",
+              "result": "matched"
+            }
+          ]
+        }
+      },
+      "sensorQuality": {
+        "etw": {
+          "level": "limited",
+          "reason": "etw_loss_accounting_unknown",
+          "observationPercent": null,
+          "longestGapMs": null,
+          "gapCount": 0,
+          "eventsLost": 0,
+          "buffersLost": 0,
+          "recordsDropped": 0
+        },
+        "security4663": {
+          "level": "full",
+          "reason": "audit_period_collection_complete"
+        },
+        "boundaries": {
+          "level": "full",
+          "reason": "run_boundaries_confirmed"
+        },
+        "census": {
+          "level": "full",
+          "reason": "census_snapshot_checks_succeeded"
+        },
+        "environment": {
+          "level": "full",
+          "reason": "environment_checked"
+        },
+        "files": {
+          "level": "full",
+          "reason": "reference_files_checked"
+        }
+      },
+      "observationPeriod": {
+        "periodId": "d8556938-b596-42ed-926f-36e4fe2ff8e3",
+        "restoration": "active",
+        "reviewReasons": [],
+        "lateCount": 0,
+        "lateOmitted": 0
+      },
+      "scannerVersion": "2.2.8",
+      "observerVersion": "1.0.0",
+      "gameBuild": "1.0.69",
+      "freshness": "closed"
+    },
+    "result": {
+      "projectionVersion": "5",
+      "sessionId": "62036751-2878-4950-a8ca-27adeb44ef7e",
+      "assessmentVersion": "19",
+      "sessionState": "completed",
+      "lifecycle": "report_ready",
+      "closedReason": "run_ended",
+      "finishedAt": "2026-11-10T12:00:00Z",
+      "updatedAt": "2026-11-10T12:00:00Z",
+      "observation": {
+        "sufficient": false,
+        "reasons": [
+          "etw:etw_loss_accounting_unknown"
+        ],
+        "channels": {
+          "etw": {
+            "level": "limited",
+            "reason": "etw_loss_accounting_unknown",
+            "observationPercent": null,
+            "longestGapMs": null,
+            "gapCount": 0,
+            "eventsLost": 0,
+            "buffersLost": 0,
+            "recordsDropped": 0
+          },
+          "security4663": {
+            "level": "full",
+            "reason": "audit_period_collection_complete"
+          },
+          "boundaries": {
+            "level": "full",
+            "reason": "run_boundaries_confirmed"
+          },
+          "census": {
+            "level": "full",
+            "reason": "census_snapshot_checks_succeeded"
+          },
+          "environment": {
+            "level": "full",
+            "reason": "environment_checked"
+          },
+          "files": {
+            "level": "full",
+            "reason": "reference_files_checked"
+          }
+        }
+      },
+      "activity": {
+        "status": "no_findings",
+        "attribution": "resolved",
+        "channels": {
+          "processAccess": "use_observed",
+          "environment": "no_findings",
+          "fileIntegrity": "no_findings"
+        },
+        "requestedRights": [],
+        "grantedRights": [],
+        "exercisedRights": [
+          "read_memory",
+          "write_memory"
+        ],
+        "security": {
+          "readThrough": "exhausted",
+          "reads": 1,
+          "writes": 2,
+          "moduleReads": 0,
+          "carriedUnknown": 0,
+          "sharedPrevious": 0,
+          "detailOmitted": 0,
+          "issues": [],
+          "claimsConsistent": true,
+          "verifiedExpected": [],
+          "residualScope": "none",
+          "unresolvedCurrentReads": 0,
+          "unresolvedCarriedReads": 0
+        },
+        "findings": []
+      },
+      "imageLoad": {
+        "status": "observed",
+        "negotiated": true,
+        "routeStatus": "reported_observed",
+        "observedThroughMs": 15000,
+        "confirmedRunEndMs": 15000,
+        "terminalUncertaintyMs": 0,
+        "loaded": 0,
+        "unloaded": 0,
+        "retainedModuleGroups": 0,
+        "positiveEvidence": false,
+        "loss": {
+          "modulesOmitted": 0,
+          "dropped": 0,
+          "decodeErrors": 0,
+          "unassigned": 0
+        }
+      },
+      "eligibility": {
+        "status": "not_favorable",
+        "assessmentStatus": "inconclusive",
+        "reasons": [
+          "coverage_partial",
+          "coverage_unknown",
+          "etw:etw_loss_accounting_unknown"
+        ],
+        "quality": null
+      },
+      "processOperations": {
+        "reads": {
+          "total": 1,
+          "assigned": 1,
+          "unassigned": 0,
+          "permitted": 1,
+          "denied": 0,
+          "unexplained": 0
+        },
+        "writes": {
+          "total": 2,
+          "assigned": 2,
+          "unassigned": 0,
+          "permitted": 2,
+          "denied": 0,
+          "unexplained": 0
+        },
+        "version": 1,
+        "baseProjectionVersion": "1",
+        "baseExercisedRights": []
+      }
+    },
+    "expected": {
+      "reads": {
+        "total": 1,
+        "permitted": 1,
+        "denied": 0,
+        "unexplained": 0
+      },
+      "writes": {
+        "total": 2,
+        "permitted": 2,
+        "denied": 0,
+        "unexplained": 0
+      }
+    }
+  }
+]

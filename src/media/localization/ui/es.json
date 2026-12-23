@@ -1,4 +1,8 @@
 {
+  "app.fbd762773ec81245": "Mediciones ETW: tiempo {p0}, lagunas {p1}, laguna máxima {p2} ms, eventos perdidos {p3}, búferes perdidos {p4}, registros descartados {p5}",
+  "app.c8157747e0f1a2d7": "Mediciones ({p0}): comprobaciones {p1}, fallidas {p2}, sin resolver {p3}, último éxito {p4} ms",
+  "app.38a8f97de6aca9a5": "Operaciones ({p0}): total {p1}, permitidas {p2}, denegadas {p3}, sin explicar {p4}",
+  "app.cdd2394282bba7d8": "Revisión del catálogo: {p0}",
   "app.de2de542fb20d667": "Actividad permitida de Discord: lecturas {p0}, escrituras {p1}",
   "app.fb5b099e2b69a218": "El receptor no admite el perfil de Validator necesario.",
   "app.207e22291bd7c4f2": "Validator requiere activar la prueba local y autorizar la conexión de bucle local.",
@@ -1513,5 +1517,14 @@
   "app.86283aa1b6104f1a": "Grupos de módulos conservados",
   "app.d48fe590e2cec4b1": "Observado hasta (ms)",
   "app.9c4fd2851985dcfe": "Lecturas esperadas verificadas ({p0}): {p1} actuales, {p2} arrastradas",
-  "app.349753213ef0053b": "Confirmado antes del inicio de la partida (solo informe): {p0}"
+  "app.349753213ef0053b": "Confirmado antes del inicio de la partida (solo informe): {p0}",
+  "app.4edabdadc7a3612f": "El plazo de entrega ha vencido. La finalización no está confirmada; los reintentos han cesado.",
+  "app.abc43e82e292ec8f": "El servidor ha rechazado más entregas. La finalización no está confirmada; los reintentos han cesado.",
+  "app.f4f8f7e0dd89c62c": "Conexión interrumpida; continúan los reintentos de entrega.",
+  "app.25775e80ac07b746": "Conexión restablecida; entrega reanudada.",
+  "app.e638ad673f2fc0b6": "El almacenamiento de Census Witness no está confirmado.",
+  "app.956e689cdc2ce168": "No se guardaron algunos datos de Census Witness.",
+  "app.5aacbc9dc290a420": "Finalización sin confirmar: plazo de entrega vencido",
+  "app.94efbadfecf8bce7": "Finalización sin confirmar: entrega rechazada por el servidor",
+  "app.4ed509811da5ef7b": "El plazo de entrega ha caducado. Finish no está confirmado; los reintentos se han detenido. Ya no se puede obtener un informe completo de esta partida."
 }

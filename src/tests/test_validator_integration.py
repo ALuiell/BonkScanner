@@ -9,6 +9,25 @@ SOURCE = str(Path(__file__).resolve().parents[1])
 
 
 class ValidatorIntegrationTests(unittest.TestCase):
+    def test_common_opt_in_and_lifetime_do_not_require_retired_options(self):
+        import os
+        from unittest.mock import Mock
+        from app.validator import enable_validator
+        controller = Mock()
+        controller.enable.return_value = True
+        with patch.dict(os.environ, {'BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST': '1',
+                'BONKSCANNER_VALIDATOR_PROCESS_EVIDENCE_TEST': '1',
+                'BONKSCANNER_VALIDATOR_SCANNER_LIFETIME_CUSTODY_TEST': '1'}, clear=True), \
+                patch('infra.memory.reader.set_game_module_lookup_receiver', return_value=None):
+            accepted, _, error = enable_validator(controller, 'http://127.0.0.1:1', allow_loopback=True)
+        self.assertTrue(accepted)
+        self.assertIsNone(error)
+        options = controller.enable.call_args.kwargs
+        self.assertTrue(options['audit_period_process_evidence'])
+        self.assertTrue(options['audit_period_scanner_lifetime'])
+        self.assertNotIn('audit_period_permitted_operations', options)
+        self.assertNotIn('audit_period_operation_evidence_v2', options)
+
     def test_adapter_passes_host_version_without_starting_observation(self):
         from app.validator import create_validator_controller
         from app.version import CURRENT_VERSION

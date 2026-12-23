@@ -30,7 +30,7 @@ CURRENT_HISTORY_KEY = 'LIVE_VALIDATOR_V19_REPORTS'
 HISTORY_LIMIT = 100
 MIN_HISTORY_OBSERVATION_MS = 15_000
 REPORT_REFRESH_DELAYS = (0, 2, 5, 10, 20)
-REPORT_LOOKUP_TIMEOUT = 2.0
+REPORT_LOOKUP_TIMEOUT = 4.0
 # Presentation freshness only: no polling or change to server retention.
 REPORT_CONFIRMATION_WINDOW = 300.0
 REPORT_RETENTION_DAYS = 90
@@ -40,7 +40,8 @@ QUALITY_CHANNELS = ('etw', 'security4663', 'census', 'environment', 'files', 'bo
 QUALITY_LEVELS = ('full', 'minor_gaps', 'limited', 'critical', 'unavailable', 'unknown')
 ACTIVITY_CHANNELS = ('processAccess', 'environment', 'fileIntegrity')
 ACTIVITY_STATES = ('finding', 'no_findings', 'use_observed', 'review', 'unknown', 'pending')
-HISTORY_FIELDS = ('url', 'started', 'status', 'partial', 'recording_ids', 'name', 'kills', 'short_attempt')
+HISTORY_FIELDS = ('url', 'started', 'status', 'partial', 'recording_ids', 'name', 'kills', 'short_attempt', 'delivery_failure_reason')
+DELIVERY_FAILURE_REASONS = ('expired', 'server_terminal')
 STORED_STATUSES = ('finished', 'interrupted', 'failed', 'expired', 'finish_unconfirmed')
 ROLLBACK_STATUSES = {
     'report_ready': 'finished',
@@ -74,6 +75,9 @@ class ValidatorReport:
     result: dict | None = None
     archived: bool = False
     finish_ack: _FinishAck | None = None
+    delivery_failure_reason: str | None = None
+    catalogue_revision: str | None = None
+    check_measurements: dict | None = None
 
     @property
     def hidden_by_default(self) -> bool:
@@ -208,9 +212,13 @@ def _codes(value, *, maximum=32):
 
 
 from .validator_typed_result import _typed_base_projection
+from .validator_process_result import _process_base_projection
 
 
 def _valid_projection_details(projection):
+    if isinstance(projection,dict) and projection.get('projectionVersion')=='5':
+        base=_process_base_projection(projection)
+        return base is not None and _valid_projection_details(base)
     if isinstance(projection,dict) and projection.get('projectionVersion')=='4':
         base=_typed_base_projection(projection)
         return base is not None and _valid_projection_details(base)
@@ -337,6 +345,10 @@ def initial_security_gap_ns(item):
 
 
 def _projection_result(projection, session_id):
+    if isinstance(projection,dict) and projection.get('projectionVersion')=='5':
+        base=_process_base_projection(projection)
+        checked=_projection_result(base,session_id) if base is not None else None
+        return {**checked,'result':projection} if checked is not None else None
     if isinstance(projection,dict) and projection.get('projectionVersion')=='4':
         base=_typed_base_projection(projection)
         checked=_projection_result(base,session_id) if base is not None else None
@@ -427,6 +439,18 @@ def _projection_result(projection, session_id):
     }
 
 
+def _catalogue_revision(value):
+    return value if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,63}', value, flags=re.ASCII) else None
+
+
+def _check_measurements(value):
+    if not isinstance(value,dict):return None
+    return {channel:{field:item.get(field) if _count(item.get(field)) else None
+                     for field in ('checks','failed','unresolved','lastSuccessOffsetMs')}
+            for channel in ('processAccess','environment','fileIntegrity')
+            if isinstance(item:=value.get(channel),dict)}
+
+
 def _report_result(summary, session_id, projection=None):
     if not isinstance(summary, dict) or summary.get('sessionId') != session_id:
         return None
@@ -463,7 +487,10 @@ def _report_result(summary, session_id, projection=None):
                 or not _count(rows['fileIntegrity'].get('expected'))
                 or not _count(rows['fileIntegrity'].get('matched'))):
             return None
-    return result
+    revision = rules.get('catalogueRevision')
+    if revision is not None and _catalogue_revision(revision) is None:
+        return None
+    return {**result, 'catalogue_revision': revision, 'check_measurements':_check_measurements(summary.get('coverage'))}
 
 
 def _result_endpoint(url):
@@ -496,6 +523,7 @@ class _HttpReportLookup:
         self.job = _LookupFuture()
         self._network = network
         self._deadline = deadline
+        self._started = time.monotonic()
         self._reply = None
         self._timer = QTimer(network)
         self._timer.setSingleShot(True)
@@ -521,7 +549,7 @@ class _HttpReportLookup:
         request.setAttribute(attr.CookieLoadControlAttribute, manual)
         request.setAttribute(attr.CookieSaveControlAttribute, manual)
         request.setRawHeader(b'Accept', b'application/json')
-        request.setRawHeader(b'X-Validator-Result-Projection', b'4' if permitted_operations_preview() else b'2')
+        request.setRawHeader(b'X-Validator-Result-Projection', b'5')
         reply = self._reply = self._network.get(request)
         reply.setReadBufferSize(MAX_REPORT_RESPONSE + 1)
         reply.readyRead.connect(self._check_size)
@@ -557,10 +585,25 @@ class _HttpReportLookup:
         self._complete(result, received_at=received_at)
 
     def _complete(self, result, *, received_at=None):
+        completed_at = time.monotonic()
+        timely = completed_at < self._deadline
+        self.job.complete(result if timely else None,
+                          received_at=completed_at if received_at is None else received_at)
         self._timer.stop()
         self._timer.deleteLater()
-        self.job.complete(result if time.monotonic() < self._deadline else None,
-                          received_at=received_at)
+        elapsed = completed_at - self._started
+        if elapsed > 1.0:
+            try:
+                from infra.scenario_trace import trace
+                trace('validator_report_http_slow', elapsed_ms=round(elapsed * 1000, 2),
+                      received=result is not None, timely=timely)
+            except Exception:
+                pass
+            try:
+                logging.getLogger(__name__).info('validator_report_http_slow elapsed_ms=%.2f received=%s',
+                    elapsed * 1000, result is not None)
+            except Exception:
+                pass  # Diagnostic sinks must not change report completion.
 
     def cancel(self):
         if self.job.done():
@@ -606,7 +649,9 @@ def _read_report(value) -> ValidatorReport | None:
         status = 'finish_unconfirmed'
     short_attempt = report.short_attempt if type(report.short_attempt) is bool else None
     return replace(report, status=status, partial=report.partial is True,
-                   recording_ids=tuple(report.recording_ids), short_attempt=short_attempt)
+                   recording_ids=tuple(report.recording_ids), short_attempt=short_attempt,
+                   delivery_failure_reason=(report.delivery_failure_reason
+                       if status=='finish_unconfirmed' and report.delivery_failure_reason in DELIVERY_FAILURE_REASONS else None))
 
 
 def _restore_projection(report, projection):
@@ -616,7 +661,7 @@ def _restore_projection(report, projection):
     if parsed and parsed['status'] == report.status:
         if report.status == 'report_ready':
             parsed['status'] = 'report_saved'
-        return replace(report, **parsed)
+        return replace(report, delivery_failure_reason=None, **parsed)
     return None
 
 
@@ -632,6 +677,8 @@ def _finish_ack(receiver, session, accepted_at, url):
 def _legacy_projection(projection):
     # Read-only check for previously saved dual-projection history rows.
     # New rows retain the exact validated receiver result instead.
+    if projection['projectionVersion'] == '5':
+        return _legacy_projection(_process_base_projection(projection))
     if projection['projectionVersion'] == '4':
         return _legacy_projection(_typed_base_projection(projection))
     if projection['projectionVersion'] == '1':
@@ -668,7 +715,7 @@ def _read_history(rows, *, archived_entries=None):
             projection = value.get('result')
             restored = _restore_projection(report, projection)
             if restored is not None:
-                for version in ('4', '3', '2'):
+                for version in ('5', '4', '3', '2'):
                     detail = value.get('result_v' + version)
                     if isinstance(detail, dict) and detail.get('projectionVersion') == version:
                         candidate = _restore_projection(report, detail)
@@ -694,6 +741,9 @@ def _read_history(rows, *, archived_entries=None):
                     if status in ('report_pending', 'report_unconfirmed', 'report_unavailable'):
                         report = replace(report, status=status)
             report = replace(report, archived=True)
+        if restored is not None and archived_entries is None:
+            restored = replace(restored, catalogue_revision=_catalogue_revision(value.get('catalogue_revision')))
+            restored = replace(restored, check_measurements=_check_measurements(value.get('check_measurements')))
         reports[report.url] = restored or report
     return reports
 
@@ -706,6 +756,10 @@ def _serialize_reports(reports):
             entry['status'] = 'report_ready'
         if report.result is not None:
             entry['result'] = report.result
+            if report.catalogue_revision is not None:
+                entry['catalogue_revision'] = report.catalogue_revision
+            if report.check_measurements is not None:
+                entry['check_measurements'] = _check_measurements(report.check_measurements)
         elif report.finish_ack is not None:
             entry['finish_ack'] = report.finish_ack._asdict()
         history.append(entry)
@@ -714,7 +768,7 @@ def _serialize_reports(reports):
 
 def _clear_result(report):
     return replace(report, assessment=None, sensor_quality=(), activity=(), observation_sufficient=None,
-                   assessment_version=None, result=None)
+                   assessment_version=None, result=None, catalogue_revision=None, check_measurements=None)
 
 
 def _process_identity(client):
@@ -841,11 +895,25 @@ class ValidatorReports:
                     _clear_result(self._reports[previous_url]), status='interrupted', partial=True, finish_ack=None,
                 )
             status = run_display_status(run, observing=snapshot.get('state') == 'observing')
+            url = report_url(base, run.get('session_id'))
+            retained = self._reports.get(url)
+            if (status in ('failed', 'expired') and retained is not None
+                    and (retained.result is not None or retained.finish_ack is not None
+                         or retained.status=='finish_unconfirmed'
+                         and retained.delivery_failure_reason in DELIVERY_FAILURE_REASONS)):
+                # A stale delivery snapshot cannot supersede durable acceptance
+                # or erase a terminal reason already saved by the queue bridge.
+                # This also applies when it no longer advertises availability.
+                self._run_reports[run_id] = url
+                if retained.finish_ack is not None:
+                    live_acks.add(url)
+                if not self._active_id:
+                    self._last_run_report = None
+                continue
             if not report_available(run):
                 if (run_id == self._active_id or (not self._active_id and run.get('finish_requested'))):
                     self._last_run_report = ValidatorReport('', run.get('started_at') or '', status)
                 continue
-            url = report_url(base, run.get('session_id'))
             if not url:
                 continue
             report = self._reports.get(url)
@@ -920,20 +988,28 @@ class ValidatorReports:
         del self._reports[oldest.url]
         return True
 
-    def restore_unconfirmed(self, receiver, session, *, started):
+    def restore_unconfirmed(self, receiver, session, *, started, reason=None):
         """Keep an expired or refused delivery visible without inventing a result."""
         if not isinstance(receiver, str) or not isinstance(session, str) or _session_uuid(session) is None:
             return False
         url = report_url(receiver, session)
         if _result_endpoint(url) is None or _wire_timestamp(started) is None:
             return False
+        if reason not in DELIVERY_FAILURE_REASONS:reason=None
         if url not in self._reports:
             if not self._recover_history_slot(started):
                 return False
             self._reports[url] = ValidatorReport(url, started, 'finish_unconfirmed', short_attempt=False)
         # Existing acknowledged reports take precedence over a stale queue.
+        report=self._reports[url]
+        if report.result is None and report.finish_ack is None:
+            if report.started!=started:return False
+            self._reports[url]=replace(report,status='finish_unconfirmed',short_attempt=False,
+                                       delivery_failure_reason=reason)
         self.save()
-        return any(saved.url == url for saved in self._saved)
+        return any(saved.url==url and (saved.result is not None or saved.finish_ack is not None or
+                   (saved.status=='finish_unconfirmed' and saved.started==started
+                    and saved.delivery_failure_reason==reason)) for saved in self._saved)
 
     def restore_finish(self, receiver, session, accepted_at, *, started=None):
         """GUI thread only. A delivery checkpoint can retire after durable handoff."""
@@ -955,7 +1031,7 @@ class ValidatorReports:
             if report.finish_ack != ack:
                 return False
         elif report.status in ('finish_unconfirmed', 'finish_pending', 'retrying', 'active'):
-            report = replace(report, status='report_pending', finish_ack=ack, short_attempt=False)
+            report = replace(report, status='report_pending', finish_ack=ack, short_attempt=False,delivery_failure_reason=None)
             self._reports[url] = report
         else:
             return False
