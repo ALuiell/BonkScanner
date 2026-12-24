@@ -564,6 +564,30 @@ class DataStorageTests(unittest.TestCase):
         self.assertIn("still running", result.message)
         self.assertTrue((self.install / "config.json").exists())
 
+    def test_unavailable_process_check_refuses_legacy_cleanup(self) -> None:
+        originals = self.write_legacy_profile()
+        self.initialize()
+        with self.frozen():
+            self.assertTrue(data_storage.request_migration().success)
+        data_storage._reset_for_tests()
+        self.initialize()
+        migrated = {
+            path.relative_to(self.local): path.read_bytes()
+            for path in self.local.rglob("*") if path.is_file()
+        }
+
+        with self.frozen(), patch.object(
+            data_storage, "_running_process_from_installation", return_value=None
+        ):
+            result = data_storage.remove_legacy_data()
+
+        self.assertFalse(result.success)
+        self.assertIn("could not verify", result.message)
+        for name, content in originals.items():
+            self.assertEqual((self.install / name).read_bytes(), content)
+        for relative, content in migrated.items():
+            self.assertEqual((self.local / relative).read_bytes(), content)
+
     def test_remove_legacy_data_does_not_recreate_a_missing_old_folder(self) -> None:
         self.write_legacy_profile()
         self.initialize()

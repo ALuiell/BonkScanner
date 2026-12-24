@@ -498,8 +498,15 @@ def _target_has_profile(target: Path) -> bool:
 
 
 def _current_instance_process_ids() -> set[int]:
-    """Return the Python child and its one-file PyInstaller launcher, if any."""
-    return {os.getpid(), os.getppid()}
+    """Return this process, its launcher and registered multiprocessing children."""
+    from multiprocessing import active_children
+
+    process_ids = {os.getpid(), os.getppid()}
+    for child in active_children():
+        pid = child.pid
+        if pid is not None:
+            process_ids.add(pid)
+    return process_ids
 
 
 def _running_process_from_installation(installation: Path) -> bool | None:
@@ -553,10 +560,8 @@ def _running_process_from_installation(installation: Path) -> bool | None:
             entry.dwSize = ctypes.sizeof(entry)
             found = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
             expected = _normalized_path(installation)
-            # A one-file PyInstaller build keeps a small launcher process alive
-            # while the extracted Python child runs.  Both processes report the
-            # installed BonkScanner.exe path, so the launcher is part of this
-            # instance rather than a competing legacy instance.
+            # The launcher and registered multiprocessing workers also report
+            # BonkScanner.exe. Other processes still need the image-path check.
             current_instance_pids = _current_instance_process_ids()
             unverified_process = False
             while found:
