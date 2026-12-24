@@ -41,7 +41,7 @@ class ShortcutRecorderTests(unittest.TestCase):
         self.assertFalse(self.widget._finish.isActive())
         QTest.keyRelease(self.widget.button, Qt.Key_F6)
         self.assertTrue(self.widget._finish.isActive())
-        QTest.qWait(700)
+        QTest.qWait(300)
         self.assertEqual(finished, ['', 'f6'])
         self.assertEqual(self.widget.button.text(), 'F6')
         self.assertFalse(capture_active())
@@ -53,7 +53,7 @@ class ShortcutRecorderTests(unittest.TestCase):
         QTest.mousePress(self.widget.button, Qt.MiddleButton)
         self.assertFalse(self.widget._finish.isActive())
         QTest.mouseRelease(self.widget.button, Qt.MiddleButton)
-        QTest.qWait(700)
+        QTest.qWait(300)
         self.assertEqual(self.widget.text(), 'ctrl+f7, mouse_middle')
         self.assertFalse(capture_active())
 

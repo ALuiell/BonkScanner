@@ -45,7 +45,7 @@ class ShortcutRecorder(QWidget):
         self._held = set()
         self._finish = QTimer(self)
         self._finish.setSingleShot(True)
-        self._finish.setInterval(550)
+        self._finish.setInterval(150)
         self._finish.timeout.connect(self._commit)
         self.button = _CaptureButton(self)
         self.clear_button = QPushButton('×', self)
