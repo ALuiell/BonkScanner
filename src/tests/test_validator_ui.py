@@ -14,8 +14,7 @@ def delivery(**runs):
 
 
 def delivered_run(**changes):
-    return {'protocol_version': '4', 'session_id': 'run', 'status': 'active', 'failure_reason': None, 'result': None,
-            'finish_requested': False, 'started_at': 1.0, 'retry_pending': False, **changes}
+    return {'status': 'active', 'failure_reason': None, 'result': None, 'finish_requested': False, **changes}
 
 
 class Controller:
@@ -262,11 +261,11 @@ class ValidatorUITests(unittest.TestCase):
         tab.refresh()
         self.assertIn('Connected', tab.delivery.text())
         self.controller.value.update(state='waiting_game', active_run_id=None)
-        run.update(status='retrying', finish_requested=True, retry_pending=True)
+        run.update(status='retrying', finish_requested=True)
         tab.refresh()
         self.assertIn('Sending final data', tab.delivery.text())
         self.assertIn('retries continue', tab.delivery.text())
-        run.update(status='finished', retry_pending=False)
+        run.update(status='finished')
         for result, expected in (('favorable', 'Run confirmed'), ('not_confirmed', 'Run not confirmed'),
                                  ('violation', 'Violation found')):
             run['result'] = result

@@ -40,5 +40,4 @@ def create_validator_controller():
         if exc.name == 'bonkscanner_validator':
             return None
         raise
-    from app.version import CURRENT_VERSION
-    return ValidatorClient(scanner_version=CURRENT_VERSION)
+    return ValidatorClient()

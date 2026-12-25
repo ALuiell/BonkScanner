@@ -30,12 +30,10 @@ class ValidatorIntegrationTests(unittest.TestCase):
             controller.enable.return_value = False
             self.assertEqual(enable_validator(controller, local, allow_loopback=True), (False, None))
 
-    def test_adapter_passes_host_version_without_starting_observation(self):
+    def test_adapter_starts_no_observation(self):
         from app.validator import create_validator_controller
-        from app.version import CURRENT_VERSION
         controller = create_validator_controller()
         self.assertIsNotNone(controller)
-        self.assertEqual(controller._version, CURRENT_VERSION)
         snapshot = controller.snapshot()
         self.assertEqual((snapshot['state'], snapshot['enabled'], snapshot['busy']), ('disabled', False, False))
         self.assertIsNone(controller._thread)

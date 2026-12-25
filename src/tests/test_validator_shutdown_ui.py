@@ -120,7 +120,7 @@ def test_actual_async_close_waits_for_the_worker_and_the_last_answer(monkeypatch
                 "files": {}, "modules": {"complete": False, "microsoftSystem": 0, "items": {}}}
 
     class Link:
-        def __init__(self, *, scanner_version):
+        def __init__(self):
             self.process, self.alive, self.stopping = Process.open(os.getpid()), True, False
             self.messages = [{"kind": "run", "runId": "run", "game": {"pid": 1}},
                              {"kind": "summary", "runId": "run", "closing": False, "summary": summary("unconfirmed")}]
