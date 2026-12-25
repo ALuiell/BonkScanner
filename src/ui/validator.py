@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QRectF, QSignalBlocker, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QRectF, QSignalBlocker, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton,
     QScrollArea, QVBoxLayout, QWidget,
@@ -85,6 +85,10 @@ class ValidatorTab(QScrollArea):
         self.delivery = self._plain_label()
         self.delivery.setObjectName('dialogHint')
         run_layout.addWidget(self.delivery)
+        self._report = None  # address of the shown run's page
+        self.open_report = l10n.localized(QPushButton, l10n.tr('Open Validator report'))
+        self.open_report.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self._report)))
+        run_layout.addWidget(self.open_report, alignment=Qt.AlignLeft)
         layout.addWidget(run_card)
 
         actions = QHBoxLayout()
@@ -325,6 +329,8 @@ class ValidatorTab(QScrollArea):
         self.delivery.setText(message)
         self.delivery.setToolTip(str(message))
         self.delivery.setAccessibleDescription(str(message))
+        self._report = run.get('report')
+        self.open_report.setVisible(bool(self._report))
 
     @staticmethod
     def _connection_notice(run):

@@ -1382,5 +1382,6 @@
   "app.281e3400f3c99d9b": "Partida confirmada",
   "app.3203187322c44982": "Partida no confirmada",
   "app.f9bc5622ff5266f7": "Infracción detectada",
-  "app.d18274c0409ea245": "No se recopilaron datos de esta partida."
+  "app.d18274c0409ea245": "No se recopilaron datos de esta partida.",
+  "app.54b0d5b5d0e59b2a": "Abrir informe de Validator"
 }

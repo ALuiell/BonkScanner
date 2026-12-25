@@ -1382,5 +1382,6 @@
   "app.281e3400f3c99d9b": "Run confirmed",
   "app.3203187322c44982": "Run not confirmed",
   "app.f9bc5622ff5266f7": "Violation found",
-  "app.d18274c0409ea245": "No data was collected for this run."
+  "app.d18274c0409ea245": "No data was collected for this run.",
+  "app.54b0d5b5d0e59b2a": "Open Validator report"
 }

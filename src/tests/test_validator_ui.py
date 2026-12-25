@@ -275,6 +275,19 @@ class ValidatorUITests(unittest.TestCase):
         tab.refresh()
         self.assertIn('retries stopped', tab.delivery.text())
 
+    def test_the_report_of_the_shown_run_opens_in_the_browser(self):
+        tab = self.tab()
+        run = delivered_run(status='enrolling', report=None)
+        self.controller.value.update(state='observing', enabled=True, active_run_id='run', delivery=delivery(run=run))
+        tab.refresh()
+        self.assertFalse(tab.open_report.isVisibleTo(tab))  # the server does not know the run yet
+        run.update(status='active', report='https://example.test/runs/run')
+        tab.refresh()
+        self.assertTrue(tab.open_report.isVisibleTo(tab))
+        with patch('ui.validator.QDesktopServices.openUrl') as opened:
+            tab.open_report.click()
+        self.assertEqual(opened.call_args.args[0].toString(), run['report'])
+
     def test_failed_run_names_its_reason(self):
         tab = self.tab()
         run = delivered_run(status='failed', failure_reason='unknown_release')
