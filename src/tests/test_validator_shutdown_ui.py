@@ -147,9 +147,10 @@ def test_actual_async_close_waits_for_the_worker_and_the_last_answer(monkeypatch
         body = json.loads(body)
         requests.append(body)
         if path == "/v4/runs":
-            return 201, {"maxPacketBytes": 100_000}
+            return 201, {"runId": "run", "maxPacketBytes": 100_000}
         observed.set()
-        return 200, {"result": "favorable"} if body["closing"] else {}
+        return 200, {"runId": "run", "seq": body["seq"], "closed": body["closing"],
+                     "result": "favorable" if body["closing"] else None}
 
     client = ValidatorClient(link=Link, sender=lambda base, **options: RunSender(base, request=request, **options))
     assert client.enable("http://127.0.0.1:1", allow_loopback=True)
