@@ -59,6 +59,8 @@ def test_malformed_or_nonconserving_v5_cannot_be_stored(damage):
 def test_receiver_and_scanner_pure_v5_readers_are_identical():
     from pathlib import Path
     root=Path(__file__).resolve().parents[2]
-    receiver=root.parent/'BonkScanner_validator_server'/'sessions'/'process_result.py'
-    if receiver.is_file():
-        assert receiver.read_bytes()==(root/'src'/'app'/'validator_process_result.py').read_bytes()
+    server = root.parent / 'validator-server'
+    if not server.is_dir():
+        pytest.skip('requires the sibling validator-server checkout')
+    receiver = server / 'sessions' / 'process_result.py'
+    assert receiver.read_bytes() == (root / 'src' / 'app' / 'validator_process_result.py').read_bytes()
