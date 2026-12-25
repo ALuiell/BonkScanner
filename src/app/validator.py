@@ -19,10 +19,6 @@ def local_receiver_consented(base, *, allow_loopback):
             and os.environ.get('BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST') == '1')
 
 
-def permitted_operations_preview():
-    return os.environ.get('BONKSCANNER_VALIDATOR_PERMITTED_OPERATIONS_TEST') == '1'
-
-
 def enable_validator(controller, base, *, allow_loopback):
     """Return whether observation was started and why not."""
     trace('validator_enable_requested')

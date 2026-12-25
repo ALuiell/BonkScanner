@@ -72,17 +72,6 @@ class AppRuntime:
         self.live_run_tracker = coordinator.live_run_tracker
         self.vod_recorder = coordinator.vod_recorder
         self.active_recording_feed = ActiveRecordingFeed()
-        self.validator_reports = None
-        if getattr(coordinator, 'validator', None) is not None:
-            from app.validator_reports import ValidatorReports
-
-            self.validator_reports = ValidatorReports(save_in_background=True)
-            self.active_recording_feed.subscribe(
-                lambda state: self.validator_reports.observe_recording(
-                    state, coordinator.player_stats_client, coordinator.player_stats_game_data_client,
-                ),
-                lambda callback: callback(),
-            )
         self.vod_library: VodLibrary | None = None
         self._started = False
         self._shutdown_report: ShutdownReport | None = None
@@ -287,33 +276,15 @@ class AppRuntime:
             elif job is not None:
                 self._step(name, job.result)
             del jobs[name]
-        if "validator_reports" not in jobs:
-            validator_job = jobs.get("validator")
-            validator_finished = False
-            if validator_job is not None:
-                if not validator_job.done():
-                    validator = getattr(self.coordinator, "validator", None)
-                    if not validator_shutdown_deadline(validator, deadline).expired():
-                        return False
-                    self._shutdown_timeouts.append("validator")
-                else:
-                    validator_finished = self._step("validator", validator_job.result)
-                    if validator_finished is False:
-                        self._shutdown_timeouts.append("validator")
-            jobs["validator_reports"] = self._step(
-                "validator_reports", lambda: self._prepare_report_save(validator_finished),
-            )
-        job = jobs["validator_reports"]
-        if job is None:
-            self._shutdown_io_finished = not other_pending
-            return self._shutdown_io_finished
-        if not job.done():
-            if not deadline.expired():
-                return False
-            self._shutdown_timeouts.append("validator_reports")
-        else:
-            self._step("validator_reports", lambda: self._check_report_save(job.result()))
-        jobs["validator_reports"] = None
+        validator_job = jobs.get("validator")
+        if validator_job is not None:
+            if not validator_job.done():
+                if not validator_shutdown_deadline(self.coordinator.validator, deadline).expired():
+                    return False
+                self._shutdown_timeouts.append("validator")
+            elif self._step("validator", validator_job.result) is False:
+                self._shutdown_timeouts.append("validator")
+            del jobs["validator"]
         self._shutdown_io_finished = not other_pending
         return self._shutdown_io_finished
 
@@ -327,25 +298,6 @@ class AppRuntime:
                 completed_stop=job,
             ))
         self._step("vod_recorder.close", self.vod_recorder.close)
-
-    def _prepare_report_save(self, validator_finished):
-        validator = getattr(self.coordinator, "validator", None)
-        reports = self.validator_reports
-        if validator is None or reports is None:
-            return None
-        try_snapshot = getattr(validator, "try_snapshot", None)
-        snapshot = (try_snapshot(diagnostics=False) if callable(try_snapshot)
-                    else validator.snapshot() if validator_finished else None)
-        if snapshot is not None:
-            # Preserve acknowledged results even at the deadline. History
-            # serialization already marks unfinished deliveries unconfirmed.
-            reports.refresh(snapshot, persist=False)
-        return reports.begin_final_save()
-
-    @staticmethod
-    def _check_report_save(saved):
-        if not saved and not config.profile_read_only_reason():
-            raise OSError("Validator report history could not be saved.")
 
     def _wait_shutdown_job(self, name, job, deadline):
         if job is None:
@@ -367,18 +319,12 @@ class AppRuntime:
                 # Recheck subdeadlines even when a worker never resolves.
                 wait(pending, timeout=min(.05, deadline.remaining_seconds()), return_when=FIRST_COMPLETED)
         timed_out: list[str] = []
-        stopped = True
-        report_job = None
         validator = getattr(self.coordinator, 'validator', None)
         if validator is not None and self._shutdown_jobs is None:
             stopped = self._step('validator', lambda: close_validator(
                 validator, deadline, timeout=validator_timeout))
             if stopped is False:
                 timed_out.append('validator')
-            # The direct (already stopped Qt loop) path must also give the
-            # final history save its reserved time, even if other owners stall.
-            if self.validator_reports is not None and hasattr(self.validator_reports, "begin_final_save"):
-                report_job = self._step("validator_reports", lambda: self._prepare_report_save(stopped))
         self._step("hotkeys", self.ports.stop_hotkeys)
         if self._shutdown_jobs is None:
             self._step("refresh_loop", self.coordinator.stop_refresh_loop)
@@ -400,14 +346,6 @@ class AppRuntime:
                 ))
             else:
                 self._step("vod_recorder", self.vod_recorder.close)
-            if validator is not None and self.validator_reports is not None:
-                if hasattr(self.validator_reports, "begin_final_save"):
-                    if self._wait_shutdown_job("validator_reports", report_job, deadline) and report_job is not None:
-                        self._step("validator_reports", lambda: self._check_report_save(report_job.result()))
-                elif stopped:
-                    self._step("validator_reports", lambda: self.validator_reports.refresh(
-                        validator.snapshot(), force=True,
-                    ))
         if self.vod_library is not None:
             library_result = self._step(
                 "vod_library", lambda: self.vod_library.shutdown(deadline)

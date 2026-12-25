@@ -102,7 +102,6 @@ def test_actual_async_close_waits_for_the_worker_and_the_last_answer(monkeypatch
     import os
     import threading
     import time
-    from concurrent.futures import Future
     from app.runtime import AppRuntime
     from bonkscanner_validator.client import ValidatorClient
     from bonkscanner_validator.launcher import Process
@@ -161,15 +160,6 @@ def test_actual_async_close_waits_for_the_worker_and_the_last_answer(monkeypatch
     runtime = AppRuntime(coordinator, _ports([], []))
     app.runtime = runtime
     runtime.vod_capture.begin_stop_for_shutdown = lambda: None
-    saved = []
-
-    def save_history():
-        job = Future()
-        job.set_result(True)
-        return job
-    runtime.validator_reports = SimpleNamespace(
-        refresh=lambda snap, **kw: saved.append(snap), begin_final_save=save_history,
-    )
     heartbeat = []
     app.window.show()
     try:
@@ -179,16 +169,16 @@ def test_actual_async_close_waits_for_the_worker_and_the_last_answer(monkeypatch
         assert not event.isAccepted()
         QTimer.singleShot(5100, lambda: heartbeat.append(True))
         QTest.qWait(5300)  # longer than the limit for a Scanner without Validator
-        assert heartbeat and not app._is_shutting_down and not saved
+        assert heartbeat and not app._is_shutting_down
         release.set()
         end = time.monotonic() + 5
         while not app._is_shutting_down and time.monotonic() < end:
             QTest.qWait(20)
         assert app._shutdown_report.completed
         assert [row.get("closing") for row in requests] == [None, False, True]
-        assert len(saved) == 1
-        assert saved[0]["delivery"]["runs"]["run"]["result"] == "favorable"
-        assert saved[0]["report_delivery"] == "confirmed"
+        final = client.snapshot()
+        assert final["delivery"]["runs"]["run"]["result"] == "favorable"
+        assert final["report_delivery"] == "confirmed"
     finally:
         release.set()
         client.close(timeout=3)

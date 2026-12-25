@@ -425,10 +425,7 @@ def _build_header(app, parent_layout):
         validator_button.setObjectName('validatorStatus')
         validator_button.setCursor(Qt.PointingHandCursor)
         validator_button.setFocusPolicy(Qt.ClickFocus)
-        app._validator_tab = ValidatorTab(
-            controller, validator_button, reports=app.runtime.validator_reports,
-            recordings=lambda: app.vod_library.index,
-        )
+        app._validator_tab = ValidatorTab(controller, validator_button)
         header.addWidget(validator_button, 0, Qt.AlignVCenter)
 
     app.session_meta_label = l10n.localized(QLabel, l10n.tr('Session 00:00:00'))
@@ -1476,11 +1473,8 @@ def _build_recordings_view(app, timeline_series_slots):
         schedule=app.marshal_to_ui,
         timeline_series_slots=timeline_series_slots,
         active_recording_feed=app.runtime.active_recording_feed,
-        validator_report=app.runtime.validator_reports.for_recording if app.runtime.validator_reports else None,
     )
     view.build()
-    if app._validator_tab is not None:
-        app._validator_tab.bind_recordings(view.refresh_validator_report)
     app.vod_library.subscribe(
         invalidate=view.invalidate_vods_list,
         repaint=view.refresh_vods_list,
@@ -1533,9 +1527,6 @@ def _build_live_stats_view(app):
         on_snapshot_selected=_select_snapshot,
         build_progression_snapshot=lambda: app.coordinator.build_progression_service.snapshot(),
         open_build_progression_settings=lambda: _open_build_progression_settings(app),
-        create_validator_strip=(
-            app._validator_tab.create_live_strip if app._validator_tab is not None else None
-        ),
     )
     return view.build_deferred(on_ready=app._tab_router.on_right_tab_changed)
 

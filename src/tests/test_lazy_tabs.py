@@ -189,7 +189,7 @@ class LazyTabsTests(unittest.TestCase):
         )
 
     @unittest.skipUnless(find_spec("bonkscanner_validator"), "Validator package is optional")
-    def test_validator_strip_stays_inside_the_deferred_live_page(self) -> None:
+    def test_validator_button_opens_its_tab_and_shows_the_state(self) -> None:
         self._run(
             """
             from unittest.mock import patch
@@ -197,30 +197,16 @@ class LazyTabsTests(unittest.TestCase):
             validator = app._validator_tab
             assert validator is not None
             validator.stop_polling()
-            live_index, live_page = page_for("Live")
             snapshot = {
-                "state": "waiting_game", "error": None, "enabled": True,
-                "busy": False, "coverage": {}, "delivery": None, "active_run_id": None,
+                "state": "waiting_game", "error": None, "enabled": True, "busy": True, "active_run_id": None,
+                "problems": {}, "delivery": {"configured": True, "runs": {}}, "report_delivery": None,
             }
-            with patch.object(validator.controller, "try_snapshot", return_value=snapshot):
+            with patch.object(validator.controller, "snapshot", return_value=snapshot):
                 validator._poll()
-                assert validator._live_strip is None
-                assert not any(w.objectName() == "validatorReportStrip" and w.isVisible()
-                               for w in qt.topLevelWidgets())
-
+                assert "Waiting for run" in validator.header_button.accessibleName()
                 validator.header_button.click()
                 assert tabs.currentWidget() is validator
-                tabs.setCurrentIndex(live_index)
-                deadline = time.monotonic() + 10
-                while not live_page.is_built and time.monotonic() < deadline:
-                    qt.processEvents()
-                    time.sleep(0.002)
-                assert live_page.is_built
-
-                validator._poll()
-                strip = validator._live_strip
-                assert strip is not None and live_page.isAncestorOf(strip)
-                assert strip.isVisible() and not strip.isWindow()
+                assert "Waiting" in validator.state.text()
             """
         )
 

@@ -122,65 +122,6 @@ QFrame#validatorRunCard {
 QFrame#validatorRunCard QLabel {
     background: transparent;
 }
-QFrame#validatorReportStrip {
-    background: #141C28;
-    border: 1px solid #2D3C52;
-    border-radius: 6px;
-}
-QFrame#validatorReportStrip QLabel {
-    background: transparent;
-}
-QFrame#validatorDivider {
-    background: #2B3546;
-    border: 0;
-}
-QPushButton#validatorInlineAction {
-    background: transparent;
-    color: #C4E0F6;
-    border: 1px solid transparent;
-    border-radius: 4px;
-    padding: 2px 4px;
-}
-QPushButton#validatorInlineAction:hover, QPushButton#validatorInlineAction:focus {
-    background: #23354B;
-    border-color: #405A74;
-}
-QLabel#validatorHistoryTitle {
-    color: #E7ECF5;
-    font-size: 14px;
-    font-weight: 700;
-}
-QFrame#validatorHistoryRow {
-    background: #151C27;
-    border: 1px solid #2B3546;
-    border-radius: 8px;
-    min-height: 52px;
-}
-QFrame#validatorHistoryRow QLabel, QWidget#validatorHistoryCell {
-    background: transparent;
-}
-QLabel#validatorRunName, QLabel#validatorRunKills {
-    color: #E6ECF5;
-    font-weight: 600;
-}
-QLabel#validatorHistoryMuted {
-    color: #99AABD;
-}
-QLabel#validatorCoverageNote {
-    color: #DFB773;
-}
-QPushButton#validatorHistoryAction {
-    color: #C4E0F6;
-    background: #1B2839;
-    border: 1px solid #344860;
-    border-radius: 6px;
-    padding: 4px 7px;
-    min-height: 17px;
-}
-QPushButton#validatorHistoryAction:hover, QPushButton#validatorHistoryAction:focus {
-    background: #273B52;
-    border-color: #4D7195;
-}
 
 QPushButton#premiumAccessBadge[connection="online"],
 QPushButton#premiumAccessBadge[connection="cached"] {

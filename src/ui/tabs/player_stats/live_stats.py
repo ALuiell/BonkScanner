@@ -434,7 +434,6 @@ class LiveStatsTab:
         on_snapshot_selected: Callable[..., None],
         build_progression_snapshot: Callable[[], object | None] = lambda: None,
         open_build_progression_settings: Callable[[], None] = lambda: None,
-        create_validator_strip: Callable[[], QWidget] | None = None,
     ) -> None:
         self._tabview = tabview
         self._live_run_tracker = live_run_tracker
@@ -448,7 +447,6 @@ class LiveStatsTab:
         self._on_snapshot_selected = on_snapshot_selected
         self._build_progression_snapshot = build_progression_snapshot
         self._open_build_progression_settings = open_build_progression_settings
-        self._create_validator_strip = create_validator_strip
 
         # Widgets, all created by `build`. Declared here so the set this tab
         # owns is readable in one place rather than scattered through 260
@@ -1111,8 +1109,7 @@ class LiveStatsTab:
             on_toggle_recording=self._on_toggle_recording,
             on_snapshot_selected=_select_snapshot,
         )
-        validator_strip = self._create_validator_strip() if self._create_validator_strip else None
-        self._recording_timeline.install(player_content_layout, validator_strip=validator_strip)
+        self._recording_timeline.install(player_content_layout)
         yield
 
         live_page = QWidget(_player_content)

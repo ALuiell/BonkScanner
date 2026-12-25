@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import ctypes
-import os
 import struct
 from ctypes import wintypes
-from itertools import count
 from threading import Lock
-from time import monotonic, perf_counter_ns
+from time import monotonic
 from typing import Any
 
 import pymem
@@ -14,8 +12,6 @@ import pymem.exception
 import pymem.memory
 import pymem.process
 from pymem.ressources.structure import PROCESS
-
-from infra.scenario_trace import trace
 
 
 class ProcessNotFoundError(Exception):
@@ -34,55 +30,6 @@ _process_lookup_lock = Lock()
 _known_processes: dict[str, tuple[int, int]] = {}
 _missing_processes: dict[str, float] = {}
 MISSING_PROCESS_RETRY_SECONDS = 0.5
-_TRACE_GAME_HANDLES = bool(os.environ.get("BONK_TRACE_DIR") and os.environ.get("BONK_TRACE_SCENARIO_FILE"))
-_game_module_receiver = None
-_handle_generations = count(1)
-# Track handles opened before manual activation as well as later attachments.
-_TRACK_GAME_HANDLES = os.environ.get("BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST") == "1"
-_game_handles_lock = Lock()
-_game_handles: dict[int, tuple[int, str, int, int]] = {}
-_GAME_HANDLE_SNAPSHOT_LIMIT = 8
-
-
-def set_game_module_lookup_receiver(receiver):
-    """Attach the optional local Validator receipt receiver."""
-    global _game_module_receiver
-    _game_module_receiver = receiver
-
-    def detach():
-        global _game_module_receiver
-        if _game_module_receiver is receiver:
-            _game_module_receiver = None
-
-    return detach
-
-
-def _module_clock_sample():
-    try:
-        read_clock = ctypes.windll.kernel32.GetSystemTimePreciseAsFileTime
-        stamp = wintypes.FILETIME()
-        before = perf_counter_ns()
-        read_clock(ctypes.byref(stamp))
-        after = perf_counter_ns()
-    except (AttributeError, OSError):
-        return None
-    ticks = (stamp.dwHighDateTime << 32) | stamp.dwLowDateTime
-    return before, (ticks - 116444736000000000) * 100, after
-
-
-def game_read_handle_snapshot():
-    """Sample existing Scanner-owned handle registrations off the read path."""
-    if not _game_handles_lock.acquire(blocking=False):
-        return None
-    try:
-        if len(_game_handles) > _GAME_HANDLE_SNAPSHOT_LIMIT:
-            return None
-        anchor = _module_clock_sample()
-        if anchor is None:
-            return None
-        return {"anchor": list(anchor), "handles": [list(row) for row in _game_handles.values()]}
-    finally:
-        _game_handles_lock.release()
 
 
 def _process_times(backend: Any) -> tuple[int, int] | None:
@@ -119,29 +66,15 @@ class _ReadOnlyProcess:
         self.process_handle = pymem.process.open(process, debug=False, process_access=rights)
         if not self.process_handle:
             raise pymem.exception.CouldNotOpenProcess(process)
-        # Windows can reuse a numeric handle after close, even for another target.
-        self.handle_generation = next(_handle_generations)
-        self._game_handle_registered = False
 
     def read_bytes(self, address: int, size: int) -> bytes:
         return pymem.memory.read_bytes(self.process_handle, address, size)
 
     def close_process(self) -> None:
         if self.process_handle:
-            if self._game_handle_registered:
-                with _game_handles_lock:
-                    _game_handles.pop(self.handle_generation, None)
-                self._game_handle_registered = False
             pymem.process.close_handle(self.process_handle)
             self.process_handle = None
             self.process_id = None
-
-    def register_game_handle(self, creation_ticks):
-        with _game_handles_lock:
-            _game_handles[self.handle_generation] = (
-                self.process_id, str(creation_ticks), int(self.process_handle), self.handle_generation,
-            )
-            self._game_handle_registered = True
 
 
 def _open_process(process_name: str) -> _ReadOnlyProcess:
@@ -164,8 +97,6 @@ def _open_process(process_name: str) -> _ReadOnlyProcess:
                 pass
             else:
                 if _process_times(backend) == (creation_ticks, 0):
-                    if _TRACK_GAME_HANDLES and key == "megabonk.exe":
-                        backend.register_game_handle(creation_ticks)
                     return backend
                 backend.close_process()
             del _known_processes[key]
@@ -178,8 +109,6 @@ def _open_process(process_name: str) -> _ReadOnlyProcess:
         times = _process_times(backend)
         if times is not None and times[0] and not times[1]:
             _known_processes[key] = (backend.process_id, times[0])
-            if _TRACK_GAME_HANDLES and key == "megabonk.exe":
-                backend.register_game_handle(times[0])
         return backend
 
 
@@ -219,10 +148,6 @@ class ProcessMemory:
         self._base_cache: dict[str, int] = {}
         self._base_cache_handle: Any = None
         self._handle_lock = Lock()
-        self._game_target = process_name.casefold() == "megabonk.exe"
-        tracing = _TRACE_GAME_HANDLES and self._game_target
-        self._trace_first_lookup = tracing
-        self._trace_first_read = tracing
 
         if _pm is not None:
             self._pm = _pm
@@ -248,7 +173,7 @@ class ProcessMemory:
     def close(self) -> None:
         with self._handle_lock:
             # A numeric handle may be reused after close. Keep the cache and
-            # any timed module operation under the same ownership lock.
+            # any module lookup under the same ownership lock.
             self._base_cache = {}
             self._base_cache_handle = None
 
@@ -271,21 +196,6 @@ class ProcessMemory:
             times = _process_times(self._pm)
         creation_ticks = times[0] if times is not None else 0
         return f"{process_id}:{creation_ticks}"
-
-    def _trace_handle_operation(self, operation: str, handle: Any, started: int, ended: int) -> None:
-        """Emit local test evidence without reading or logging game data."""
-        backend = self._pm
-        if backend is None or backend.process_handle != handle:
-            return
-        try:
-            times = _process_times(backend)
-            if times is not None and times[0] and not times[1]:
-                generation = getattr(backend, "handle_generation", None)
-                trace("scanner_game_handle_operation", operation=operation,
-                      target_pid=backend.process_id, target_creation_filetime=str(times[0]), handle=int(handle),
-                      handle_generation=generation, started_qpc_ns=started, ended_qpc_ns=ended)
-        except (AttributeError, OSError, TypeError, ValueError):
-            pass  # A diagnostic failure must not change game reads.
 
     def __enter__(self) -> "ProcessMemory":
         return self
@@ -310,18 +220,12 @@ class ProcessMemory:
         if cached is not None:
             return cached
 
-        receiver = _game_module_receiver if self._game_target else None
-        live_times = _process_times(self._pm) if receiver is not None else None
-        started_anchor = _module_clock_sample() if live_times and live_times[0] and not live_times[1] else None
-        started = perf_counter_ns() if self._trace_first_lookup or started_anchor is not None else None
         try:
             module = self._module_from_name(handle, module_name)
         except Exception as exc:
             raise ModuleNotFoundError(
                 f"Could not resolve module '{module_name}'."
             ) from exc
-        ended = perf_counter_ns() if started is not None else None
-        ended_anchor = _module_clock_sample() if started_anchor is not None else None
 
         base_address = getattr(module, "lpBaseOfDll", 0)
         if not base_address:
@@ -329,16 +233,6 @@ class ProcessMemory:
 
         base_address = int(base_address)
         self._base_cache[module_name] = base_address
-        if self._trace_first_lookup:
-            self._trace_first_lookup = False
-            self._trace_handle_operation("module_lookup", handle, started, ended)
-        if (ended_anchor is not None and self._pm.process_handle == handle
-                and _process_times(self._pm) == live_times):
-            try:
-                receiver(self._pm.process_id, str(live_times[0]), int(handle), started, ended,
-                         started_anchor, ended_anchor)
-            except Exception:
-                pass  # A failed receipt cannot change Scanner's module lookup.
         return base_address
 
     def module_offset(self, module_name: str, offset: int) -> int:
@@ -349,8 +243,6 @@ class ProcessMemory:
             if self._pm is None:
                 raise MemoryReadError("Process memory is not initialized.")
 
-            started = perf_counter_ns() if self._trace_first_read else None
-            handle = self._pm.process_handle if started is not None else None
             try:
                 data = self._pm.read_bytes(address, size)
             except Exception as exc:
@@ -362,10 +254,6 @@ class ProcessMemory:
                 raise MemoryReadError(
                     f"Short read at 0x{address:X}: expected {size}, got {len(data)}."
                 )
-            if started is not None:
-                ended = perf_counter_ns()
-                self._trace_first_read = False
-                self._trace_handle_operation("memory_read", handle, started, ended)
 
             return data
 

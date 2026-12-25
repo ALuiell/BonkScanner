@@ -85,6 +85,8 @@ def test_build_hook_collects_existing_standard_qt_dialog_translations():
     assert len(hook.datas) == 6
     assert all(Path(source).is_file() and destination == "PySide6/translations"
                for source, destination in hook.datas)
+    build = (ROOT / "build_exe.bat").read_text(encoding="utf-8")
+    assert '--additional-hooks-dir="scripts\\pyinstaller_hooks"' in build
 
 
 def test_decimal_input_accepts_both_conventions_without_changing_storage_format():

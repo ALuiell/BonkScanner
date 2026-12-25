@@ -252,120 +252,85 @@ class AppRuntimeTests(unittest.TestCase):
         self.assertEqual(report.timed_out_resources, ("scanner",))
         self.assertFalse(report.completed)
 
-    def test_validator_snapshot_is_saved_after_final_close(self) -> None:
+    def test_validator_closes_before_everything_else(self) -> None:
         calls: list[str] = []
         coordinator = _Coordinator(calls)
-        state = {'final': False}
-
-        def close(*, timeout):
-            calls.append('validator')
-            state['final'] = True
-            return True
-
-        coordinator.validator = SimpleNamespace(close=close, snapshot=lambda: dict(state))
+        coordinator.validator = SimpleNamespace(close=lambda *, timeout: calls.append('validator') or True)
         runtime = AppRuntime(coordinator, _ports(calls, []))
-        saved = []
-        runtime.validator_reports = SimpleNamespace(
-            refresh=lambda snapshot, **options: saved.append((snapshot, options)))
 
         report = runtime.shutdown(ShutdownDeadline.after(), validator_timeout=0.0)
 
         self.assertTrue(report.completed)
-        self.assertEqual(saved, [({'final': True}, {'force': True})])
         self.assertEqual(calls[0], 'validator')
 
     def test_pending_validator_at_shutdown_is_reported_as_timeout(self) -> None:
         coordinator = _Coordinator([])
         timeouts = []
         coordinator.validator = SimpleNamespace(
-            close=lambda *, timeout: timeouts.append(timeout) or False,
-            snapshot=lambda: {})
+            close=lambda *, timeout: timeouts.append(timeout) or False)
         runtime = AppRuntime(coordinator, _ports([], []))
-        runtime.validator_reports = SimpleNamespace(refresh=lambda *_args, **_kwargs: None)
 
         report = runtime.shutdown(ShutdownDeadline.after(), validator_timeout=0.0)
 
         self.assertEqual(timeouts, [0.0])
         self.assertEqual(report.timed_out_resources, ('validator',))
 
-    def test_window_close_polls_final_history_without_waiting_on_qt(self):
-        coordinator = _Coordinator([])
-        coordinator.validator = SimpleNamespace(close=lambda *, timeout: True, snapshot=lambda: {})
-        runtime = AppRuntime(coordinator, _ports([], []))
-        close, history = Future(), Future()
-        runtime._begin_validator_close = lambda _deadline: close
-        runtime.validator_reports = SimpleNamespace(
-            refresh=lambda *_args, **_kwargs: None, begin_final_save=lambda: history,
-        )
-        deadline = ShutdownDeadline.after()
-        runtime.begin_shutdown_io(deadline)
-        self.assertFalse(runtime.poll_shutdown_io(deadline))
-        close.set_result(True)
-        self.assertFalse(runtime.poll_shutdown_io(deadline))
-        history.set_result(True)
-        self.assertTrue(runtime.poll_shutdown_io(deadline))
-        self.assertTrue(runtime.shutdown(deadline).completed)
+    def test_window_close_polls_the_validator_without_waiting_on_qt(self):
+        for closed, late in ((True, ()), (False, ('validator',))):
+            with self.subTest(closed=closed):
+                coordinator = _Coordinator([])
+                coordinator.validator = SimpleNamespace(close=lambda *, timeout: True)
+                runtime = AppRuntime(coordinator, _ports([], []))
+                close = Future()
+                runtime._begin_validator_close = lambda _deadline: close
+                deadline = ShutdownDeadline.after()
+                runtime.begin_shutdown_io(deadline)
+                self.assertFalse(runtime.poll_shutdown_io(deadline))
+                close.set_result(closed)
+                self.assertTrue(runtime.poll_shutdown_io(deadline))
+                self.assertEqual(runtime.shutdown(deadline).timed_out_resources, late)
 
 
 if __name__ == "__main__":
     unittest.main()
 
 
-def test_validator_shutdown_reserves_history_time_and_does_not_wait_for_other_jobs():
+def test_validator_shutdown_reserves_time_for_the_other_jobs():
     from app.shutdown import application_shutdown_deadline
     now = [100.]
     deadline = application_shutdown_deadline(SimpleNamespace(close_budget_seconds=23.),
                                              clock=lambda: now[0])
     assert deadline.expires_at == 126.
     coordinator = _Coordinator([])
-    coordinator.validator = SimpleNamespace(close_budget_seconds=23.,
-                                            try_snapshot=lambda **kw: {"known_ack": True})
+    coordinator.validator = SimpleNamespace(close_budget_seconds=23.)
     runtime = AppRuntime(coordinator, _ports([], []))
-    close, sampling, saved = Future(), Future(), Future()
+    close, sampling = Future(), Future()
     runtime._begin_validator_close = lambda _deadline: close
     runtime.player_stats_refresh.stop_sampling = lambda: sampling
-    snapshots = []
-    runtime.validator_reports = SimpleNamespace(
-        refresh=lambda snapshot, **kw: snapshots.append(snapshot),
-        begin_final_save=lambda: saved,
-    )
     runtime.begin_shutdown_io(deadline)
     now[0] = 122.
-    assert not runtime.poll_shutdown_io(deadline) and not snapshots
+    assert not runtime.poll_shutdown_io(deadline) and not runtime._shutdown_timeouts
     now[0] = 123.
     assert not runtime.poll_shutdown_io(deadline)
-    assert snapshots == [{"known_ack": True}]
-    assert "validator" in runtime._shutdown_timeouts
-    saved.set_result(True)
-    assert not runtime.poll_shutdown_io(deadline)
+    assert runtime._shutdown_timeouts == ["validator"]
     now[0] = 126.
     assert runtime.poll_shutdown_io(deadline)
     report = runtime.shutdown(deadline)
-    assert "validator" in report.timed_out_resources
-    assert "player_sample" in report.timed_out_resources
-    assert "validator_reports" not in report.timed_out_resources
+    assert report.timed_out_resources == ("validator", "player_sample")
 
 
-def test_direct_close_starts_history_save_before_other_shutdown_waits():
+def test_direct_close_gives_the_validator_its_budget_first():
     from app.shutdown import application_shutdown_deadline
     calls = []
     coordinator = _Coordinator(calls)
     coordinator.validator = SimpleNamespace(
         close_budget_seconds=23.,
         close=lambda **kw: calls.append(("validator", kw)) or True,
-        try_snapshot=lambda **kw: {"known_ack": True},
     )
     runtime = AppRuntime(coordinator, _ports(calls, []))
-    saved = Future()
-    saved.set_result(True)
-    runtime.validator_reports = SimpleNamespace(
-        refresh=lambda snapshot, **kw: calls.append(("snapshot", snapshot)),
-        begin_final_save=lambda: calls.append("history") or saved,
-    )
     deadline = application_shutdown_deadline(coordinator.validator)
     report = runtime.shutdown(deadline)
     assert report.completed
     assert calls[0][0] == "validator"
     assert calls[0][1]["deadline"] == deadline.expires_at - 3
     assert 5 < calls[0][1]["timeout"] <= 23
-    assert calls.index("history") < calls.index("refresh_loop")
