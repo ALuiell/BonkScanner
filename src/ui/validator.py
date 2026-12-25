@@ -51,7 +51,6 @@ class ValidatorTab(QScrollArea):
         self._fault_sample = None
         self._assessment_display = None
         self._connection_notices = {}
-        self._detach_module_receipts = None
 
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.NoFrame)
@@ -248,7 +247,7 @@ class ValidatorTab(QScrollArea):
         return self.url.text().strip().rstrip('/'), self.local_test.isChecked()
 
     def _save_service(self):
-        from bonkscanner_validator.transport import parse_service_url
+        from bonkscanner_validator.run_sender import parse_service_url
 
         base, allow_loopback = self._endpoint()
         try:
@@ -263,23 +262,14 @@ class ValidatorTab(QScrollArea):
     def _enable(self):
         self.refresh()
         base, allow_loopback = self._endpoint()
-        enabled, self._detach_module_receipts, refusal = enable_validator(
-            self.controller, base, allow_loopback=allow_loopback, detach_receipts=self._detach_module_receipts,
-            delivery=self._delivery_bridge,
-        )
+        enabled, refusal = enable_validator(self.controller, base, allow_loopback=allow_loopback)
         self._activation_error = None if enabled else refusal or 'activation_failed'
         if enabled:
             self._active_base = base
         self.refresh()
 
-    def _stop_module_receipts(self):
-        if self._detach_module_receipts is not None:
-            self._detach_module_receipts()
-            self._detach_module_receipts = None
-
     def _disable(self):
         self.controller.disable(timeout=0)
-        self._stop_module_receipts()
         self.refresh()
 
     def _report_link_for_action(self):
@@ -309,7 +299,6 @@ class ValidatorTab(QScrollArea):
         self._timer.stop()
         if self._delivery_bridge is not None:
             self._delivery_bridge.stop()
-        self._stop_module_receipts()
 
     def _diagnostics_toggled(self, opened):
         if opened:
@@ -390,7 +379,7 @@ class ValidatorTab(QScrollArea):
                 detail = f'{detail} · {delivery_label}'
                 if delivery_state == 'unconfirmed':
                     tone = 'warning'
-        error = (self._activation_error if self._activation_error in ('local_opt_in_required', 'incompatible_profile')
+        error = (self._activation_error if self._activation_error == 'local_opt_in_required'
                  else snapshot['error'] or self._activation_error)
         if self._activation_error is None and (
                 error == 'incompatible_profile' or run.get('failure_reason') == 'incompatible_profile'):
@@ -439,7 +428,7 @@ class ValidatorTab(QScrollArea):
                                snapshot.get('observer_cleanup_pending'),
                                snapshot.get('active_run_id'), snapshot.get('process_access_ipc_skipped'),
                                snapshot.get('security_audit'), snapshot.get('last_security_audit'),
-                               snapshot.get('security_audit_ipc_skipped'))
+                               snapshot.get('security_audit_ipc_skipped'), snapshot.get('problems'))
             if not polling or diagnostic_data != self._rendered_diagnostics:
                 self._refresh_diagnostics(snapshot, coverage, access)
                 self._rendered_diagnostics = diagnostic_data
@@ -501,6 +490,9 @@ class ValidatorTab(QScrollArea):
                 'stopping': l10n.tr('Stopping'),
             }
             coverage_text.append(l10n.tr('Local ETW: {p0}', p0=etw_status.get(mode, l10n.tr('Unknown'))))
+        problems = snapshot.get('problems')
+        if problems:
+            coverage_text.append(l10n.tr('Issues: {p0}', p0=', '.join(f'{part}: {text}' for part, text in problems.items())))
         self.coverage.setText(' · '.join(coverage_text) or l10n.tr('Coverage: unknown'))
         details = []
         origin = access.get('attachedMonotonic')
@@ -665,8 +657,20 @@ class ValidatorTab(QScrollArea):
             self.assessment.setToolTip(details)
             self.assessment.setAccessibleDescription(details)
             self.assessment.setVisible(bool(details))
+        summary_run = current or (last if not active_id else {})
+        if summary_run.get('protocol_version') != '4':
+            summary_run = {}
+        displayed = summary_run or displayed
         if not delivery.get('configured'):
             message = l10n.tr('Service not configured; local observation only')
+        elif summary_run:
+            results = {'favorable': l10n.tr('Run confirmed'), 'not_confirmed': l10n.tr('Run not confirmed'),
+                       'violation': l10n.tr('Violation found')}
+            status = 'finish_pending' if summary_run['finish_requested'] else summary_run['status']
+            if summary_run['status'] in ('finished', 'failed', 'expired'):
+                status = summary_run['status']
+            message = results.get(summary_run['result']) or l10n.tr(
+                'Delivery: {p0}', p0=delivery_states.get(status, l10n.tr('Waiting')))
         elif displayed.get('protocol_version') == '3' and displayed.get('finish_requested'):
             status = run_display_status(displayed)
             url = report_url(self._active_base, displayed.get('session_id'))
@@ -711,7 +715,7 @@ class ValidatorTab(QScrollArea):
             report_access = l10n.tr('Report process access: ETW pending or unavailable')
         else:
             report_access = l10n.tr('Report process access: negotiation pending')
-        self.report_access.setVisible(bool(report_run) and delivery.get('configured', False))
+        self.report_access.setVisible(bool(report_run) and not summary_run and delivery.get('configured', False))
         self.report_access.setText(report_access)
 
     def _connection_notice(self,run_id,run):

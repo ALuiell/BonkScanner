@@ -9,33 +9,36 @@ SOURCE = str(Path(__file__).resolve().parents[1])
 
 
 class ValidatorIntegrationTests(unittest.TestCase):
-    def test_common_opt_in_and_lifetime_do_not_require_retired_options(self):
+    def test_observation_needs_the_switch_and_consent_to_a_local_receiver(self):
         import os
         from unittest.mock import Mock
         from app.validator import enable_validator
+        local, switch = 'http://127.0.0.1:18270', 'BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST'
+        for base, allow, value in ((local, True, None), (local, True, '0'), (local, False, '1'),
+                                   ('https://example.com', True, '1'), ('http://192.0.2.1:18270', True, '1'),
+                                   ('https://127.0.0.1:18270', True, '1')):
+            controller = Mock()
+            with self.subTest(base=base, allow=allow, value=value), \
+                    patch.dict(os.environ, {} if value is None else {switch: value}, clear=True):
+                self.assertEqual(enable_validator(controller, base, allow_loopback=allow), (False, 'local_opt_in_required'))
+                controller.enable.assert_not_called()
         controller = Mock()
-        controller.enable.return_value = True
-        with patch.dict(os.environ, {'BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST': '1',
-                'BONKSCANNER_VALIDATOR_PROCESS_EVIDENCE_TEST': '1',
-                'BONKSCANNER_VALIDATOR_SCANNER_LIFETIME_CUSTODY_TEST': '1'}, clear=True), \
-                patch('infra.memory.reader.set_game_module_lookup_receiver', return_value=None):
-            accepted, _, error = enable_validator(controller, 'http://127.0.0.1:1', allow_loopback=True)
-        self.assertTrue(accepted)
-        self.assertIsNone(error)
-        options = controller.enable.call_args.kwargs
-        self.assertTrue(options['audit_period_process_evidence'])
-        self.assertTrue(options['audit_period_scanner_lifetime'])
-        self.assertNotIn('audit_period_permitted_operations', options)
-        self.assertNotIn('audit_period_operation_evidence_v2', options)
+        with patch.dict(os.environ, {switch: '1'}, clear=True):
+            controller.enable.return_value = True
+            self.assertEqual(enable_validator(controller, local, allow_loopback=True), (True, None))
+            controller.enable.assert_called_once_with(local, allow_loopback=True)
+            controller.enable.return_value = False
+            self.assertEqual(enable_validator(controller, local, allow_loopback=True), (False, None))
 
     def test_adapter_passes_host_version_without_starting_observation(self):
         from app.validator import create_validator_controller
         from app.version import CURRENT_VERSION
         controller = create_validator_controller()
         self.assertIsNotNone(controller)
-        self.assertEqual(controller._scanner_version, CURRENT_VERSION)
-        self.assertEqual(controller.snapshot()['state'], 'disabled')
-        self.assertIsNone(controller._reader)
+        self.assertEqual(controller._version, CURRENT_VERSION)
+        snapshot = controller.snapshot()
+        self.assertEqual((snapshot['state'], snapshot['enabled'], snapshot['busy']), ('disabled', False, False))
+        self.assertIsNone(controller._thread)
         self.assertIsNone(controller._sender)
 
     def test_scanner_adapter_works_without_optional_package(self):
@@ -51,7 +54,7 @@ class ValidatorIntegrationTests(unittest.TestCase):
         original = builtins.__import__
 
         def broken(name, *args, **kwargs):
-            if name == 'bonkscanner_validator.controller':
+            if name == 'bonkscanner_validator.client':
                 raise ModuleNotFoundError('broken dependency', name='missing_dependency')
             return original(name, *args, **kwargs)
 

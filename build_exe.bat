@@ -64,7 +64,7 @@ REM Static imports in main.py and app/validator.py bundle it when available.
 REM Set BONKSCANNER_REQUIRE_VALIDATOR=1 to prevent a Validator build from
 REM silently succeeding without the optional package installed.
 if "%BONKSCANNER_REQUIRE_VALIDATOR%"=="1" (
-    "%PYTHON_EXE%" -c "import bonkscanner_validator.controller, bonkscanner_validator.worker"
+    "%PYTHON_EXE%" -c "import bonkscanner_validator.client, bonkscanner_validator.observer_worker"
     if errorlevel 1 (
         echo [ERROR] Validator package is required but unavailable.
         echo Install the trusted bonkscanner-validator checkout into this venv.

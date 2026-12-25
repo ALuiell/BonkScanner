@@ -1526,5 +1526,8 @@
   "app.956e689cdc2ce168": "Some Census Witness evidence was not stored.",
   "app.5aacbc9dc290a420": "Finish unconfirmed: delivery expired",
   "app.94efbadfecf8bce7": "Finish unconfirmed: server refused delivery",
-  "app.4ed509811da5ef7b": "Delivery window expired. Finish is unconfirmed; retries stopped. A complete report for this run can no longer be obtained."
+  "app.4ed509811da5ef7b": "Delivery window expired. Finish is unconfirmed; retries stopped. A complete report for this run can no longer be obtained.",
+  "app.281e3400f3c99d9b": "Run confirmed",
+  "app.3203187322c44982": "Run not confirmed",
+  "app.f9bc5622ff5266f7": "Violation found"
 }

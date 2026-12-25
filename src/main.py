@@ -28,7 +28,7 @@ if __name__ == "__main__" and "--validator-audit-recovery" in sys.argv[1:]:
 
 if __name__ == "__main__" and "--validator-worker" in sys.argv[1:]:
     try:
-        from bonkscanner_validator.worker import main as _validator_worker_main
+        from bonkscanner_validator.observer_worker import main as _validator_worker_main
     except ModuleNotFoundError as exc:
         if exc.name == 'bonkscanner_validator':
             raise SystemExit(4)

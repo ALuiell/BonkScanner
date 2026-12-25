@@ -1526,5 +1526,8 @@
   "app.956e689cdc2ce168": "Alguns dados de Census Witness não foram guardados.",
   "app.5aacbc9dc290a420": "Conclusão não confirmada: prazo de entrega expirado",
   "app.94efbadfecf8bce7": "Conclusão não confirmada: servidor recusou a entrega",
-  "app.4ed509811da5ef7b": "O prazo de entrega expirou. Finish não está confirmado; as novas tentativas foram interrompidas. Já não é possível obter um relatório completo desta partida."
+  "app.4ed509811da5ef7b": "O prazo de entrega expirou. Finish não está confirmado; as novas tentativas foram interrompidas. Já não é possível obter um relatório completo desta partida.",
+  "app.281e3400f3c99d9b": "Partida confirmada",
+  "app.3203187322c44982": "Partida não confirmada",
+  "app.f9bc5622ff5266f7": "Infração detectada"
 }

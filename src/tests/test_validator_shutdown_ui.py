@@ -95,15 +95,18 @@ def test_hidden_window_keeps_application_loop_alive_until_shutdown():
     assert app._shutdown_report.completed
 
 
-def test_actual_async_close_waits_for_delayed_natural_finish_and_receipt(monkeypatch):
-    # Real Controller, AppRuntime, QCloseEvent and Qt event loop; only the
-    # elevated observer and HTTP receiver are substituted with local fixtures.
-    import copy
+def test_actual_async_close_waits_for_the_worker_and_the_last_answer(monkeypatch):
+    # Real client, sender, AppRuntime, QCloseEvent and Qt event loop; only the
+    # elevated worker and the HTTP server are substituted.
+    import json
+    import os
     import threading
     import time
     from concurrent.futures import Future
     from app.runtime import AppRuntime
-    from bonkscanner_validator.controller import ValidatorController
+    from bonkscanner_validator.client import ValidatorClient
+    from bonkscanner_validator.launcher import Process
+    from bonkscanner_validator.run_sender import RunSender
     from test_app_runtime import _Coordinator, _ports
     import gui_app
 
@@ -111,88 +114,54 @@ def test_actual_async_close_waits_for_delayed_natural_finish_and_receipt(monkeyp
     monkeypatch.setattr(gui_app, "begin_config_save_shutdown", lambda: None)
     monkeypatch.setattr(gui_app, "config_save_shutdown_complete", lambda: True)
     monkeypatch.setattr(gui_app, "config_save_shutdown_result", lambda: None)
-    release = threading.Event()
-    enrolled = threading.Event()
-    run_id = "delayed-natural"
-    period_id = "period"
-    evidence = {"periodId": period_id, "readThrough": "exhausted"}
-    receipt = {"restoration": "verified"}
+    release, observed = threading.Event(), threading.Event()
 
-    class Worker:
-        alive = True
-        sent = False
-        def start(self, cancel_event=None):
+    def summary(end):
+        return {"complete": True, "run": {"start": "observed", "end": end, "durationMs": 1000}, "processes": {},
+                "files": {}, "modules": {"complete": False, "microsoftSystem": 0, "items": {}}}
+
+    class Link:
+        def __init__(self, *, scanner_version):
+            self.process, self.alive, self.stopping = Process.open(os.getpid()), True, False
+            self.messages = [{"kind": "run", "runId": "run", "game": {"pid": 1}},
+                             {"kind": "summary", "runId": "run", "closing": False, "summary": summary("unconfirmed")}]
+        def start(self, cancelled):
             return True
-        def poll(self, timeout=.1):
-            if not self.sent:
-                self.sent = True
-                return [{"kind": "run_start", "binding": {"localRunId": run_id},
-                         "securityPeriodId": period_id}]
-            time.sleep(.005)
-            return []
-        def stop(self, timeout=2):
-            assert timeout >= 18
-            assert release.wait(12)
+        def ask(self, *, stop=False):
+            if stop:
+                self.stopping = True
+                self.messages.append({"kind": "summary", "runId": "run", "closing": True, "summary": summary("confirmed")})
+            if self.stopping and not release.is_set():
+                return None, False, False
+            if self.messages:
+                return self.messages.pop(0), True, False
+            return None, False, self.stopping
+        def close(self, timeout):
             self.alive = False
-            return [{"kind": "run_end", "localRunId": run_id, "reason": "run_ended",
-                     "confirmedRunEndMs": 1000, "security4663Period": evidence},
-                    {"kind": "security_period_receipt", "securityPeriodId": period_id,
-                     "receipt": receipt}]
-
-    class Transport:
-        def __init__(self):
-            self.lock = threading.RLock()
-            self.calls = []
-            self.runs = {}
-            self.period = False
-            self.closed = False
-        def start_run(self, binding, **kw):
-            with self.lock:
-                self.runs[run_id] = {"status": "active", "finish_acknowledged": False}
-                enrolled.set()
-            return run_id
-        def finish_run(self, rid, reason, payload=None, **kw):
-            with self.lock:
-                self.calls.append((rid, reason, kw))
-                self.runs[rid]["status"] = "finish_pending"
-                self.runs[rid]["finish_requested"] = True
+            self.process.close()
             return True
-        def finish_security_period(self, pid, data):
-            with self.lock:
-                self.calls.append((pid, data))
-                self.period = True
-            return True
-        def tick(self):
-            with self.lock:
-                if self.period and self.runs[run_id]["status"] == "finish_pending":
-                    self.runs[run_id].update(status="finished", finish_acknowledged=True)
-        def drain_status(self):
-            with self.lock:
-                ack = self.runs.get(run_id, {}).get("finish_acknowledged", False)
-                return not ack, int(ack)
-        def snapshot(self, **kw):
-            with self.lock:
-                return {"configured": True, "runs": copy.deepcopy(self.runs),
-                        "period_delivery_unconfirmed": not self.period}
-        def close(self, timeout=0):
-            self.closed = True
 
-    transport = Transport()
-    controller = ValidatorController(worker_factory=Worker,
-                                     transport_factory=lambda *a, **kw: transport)
-    assert controller.enable("http://127.0.0.1:1", allow_loopback=True,
-        continuous_etw=True, audit_period=True, audit_period_expected_reads=True,
-        audit_period_explorer_read_use=True, audit_period_defender_read_use=True,
-        audit_period_wmi_read_use=True, audit_period_scanner_module_read_use=True,
-        audit_period_catalogue_read_use=True, scanner_handle_snapshot=lambda: None)
-    app = _ShutdownWindowOwner(controller)
+    requests = []
+
+    def request(path, body, token):
+        body = json.loads(body)
+        requests.append(body)
+        if path == "/v4/runs":
+            return 201, {"maxPacketBytes": 100_000}
+        observed.set()
+        return 200, {"result": "favorable"} if body["closing"] else {}
+
+    client = ValidatorClient(link=Link, sender=lambda base, **options: RunSender(base, request=request, **options))
+    assert client.enable("http://127.0.0.1:1", allow_loopback=True)
+    app = _ShutdownWindowOwner(client)
     coordinator = _Coordinator([])
-    coordinator.validator = controller
+    coordinator.validator = client
     app.coordinator = coordinator
     runtime = AppRuntime(coordinator, _ports([], []))
     app.runtime = runtime
     runtime.vod_capture.begin_stop_for_shutdown = lambda: None
     saved = []
+
     def save_history():
         job = Future()
         job.set_result(True)
@@ -203,31 +172,23 @@ def test_actual_async_close_waits_for_delayed_natural_finish_and_receipt(monkeyp
     heartbeat = []
     app.window.show()
     try:
-        assert enrolled.wait(2)
+        assert observed.wait(2)
         event = QCloseEvent()
         app._handle_window_close(event)
         assert not event.isAccepted()
         QTimer.singleShot(5100, lambda: heartbeat.append(True))
-        QTest.qWait(5300)
-        assert heartbeat and not app._is_shutting_down
-        assert not transport.closed and not saved
-        assert controller._exit_deadline is not None
-        assert controller._exit_deadline <= app._pending_shutdown_deadline.expires_at - 3
+        QTest.qWait(5300)  # longer than the limit for a Scanner without Validator
+        assert heartbeat and not app._is_shutting_down and not saved
         release.set()
         end = time.monotonic() + 5
         while not app._is_shutting_down and time.monotonic() < end:
             QTest.qWait(20)
         assert app._shutdown_report.completed
-        assert transport.calls == [
-            (run_id, "run_ended", {"confirmed_run_end_ms": 1000,
-                                  "security_period_evidence": evidence}),
-            (period_id, receipt),
-        ]
-        assert transport.closed
+        assert [row.get("closing") for row in requests] == [None, False, True]
         assert len(saved) == 1
-        assert saved[0]["delivery"]["runs"][run_id]["finish_acknowledged"] is True
+        assert saved[0]["delivery"]["runs"]["run"]["result"] == "favorable"
         assert saved[0]["report_delivery"] == "confirmed"
     finally:
         release.set()
-        controller.close(timeout=3)
+        client.close(timeout=3)
         app.window.close()
