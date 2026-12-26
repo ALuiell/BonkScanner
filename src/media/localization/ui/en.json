@@ -1378,6 +1378,6 @@
   "app.54b0d5b5d0e59b2a": "Open Validator report",
   "app.cb0f4904a35d7b87": "Getting ready. A run started now will not be confirmed.",
   "app.0ff9360a64c67860": "Two copies of the game are open. Close one of them.",
-  "app.85a0bb4a9ddf6028": "The audit settings of Windows may not be back to what they were.",
+  "app.68b6db6064d565ac": "The audit settings of Windows may not be back to what they were. The Validator tries again the next time it watches the game.",
   "app.bd5488dea3bd12a5": "Previous run: {p0}"
 }

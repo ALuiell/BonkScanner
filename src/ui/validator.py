@@ -12,10 +12,15 @@ from PySide6.QtWidgets import (
 
 from app import config
 from ui import i18n as l10n
+from ui.dialogs.shell import show_app_notice
 
 
 SETTINGS_KEY = 'LIVE_VALIDATOR'
 OVER = ('finished', 'failed', 'expired')  # nothing more is sent for such a run
+
+
+def _settings_left():
+    return l10n.tr('The audit settings of Windows may not be back to what they were. The Validator tries again the next time it watches the game.')
 
 
 def _preferences(settings):
@@ -204,6 +209,11 @@ class ValidatorTab(QScrollArea):
         if self._save_preferences(service_url_v3=base, allow_loopback_v3=allow_loopback):
             self._show_settings_feedback(l10n.tr('Validator service settings saved.'))
 
+    def tell_before_exit(self):
+        """The Validator has ended and nobody will look at this tab again."""
+        if 'audit' in self.controller.snapshot()['problems']:
+            show_app_notice(self, title=l10n.tr('Live Validator'), message=_settings_left(), danger=True)
+
     def _enable(self):
         base, allow_loopback = self._endpoint()
         self.controller.enable(base, allow_loopback=allow_loopback)
@@ -250,7 +260,7 @@ class ValidatorTab(QScrollArea):
         if snapshot['error']:
             issues.append(error_labels.get(snapshot['error'], l10n.tr('Incomplete observation')))
         if 'audit' in snapshot['problems']:
-            issues.append(l10n.tr('The audit settings of Windows may not be back to what they were.'))
+            issues.append(_settings_left())
         if state == 'observing':
             run = snapshot['delivery']['runs'].get(snapshot['active_run_id'], {})
             if run.get('status') in ('retrying', 'failed', 'expired'):

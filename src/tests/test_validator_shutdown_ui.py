@@ -52,6 +52,7 @@ def test_hidden_window_keeps_qt_running_until_the_jobs_finish(no_config_writer, 
         poll_shutdown_io=lambda deadline: jobs.done,
         shutdown=lambda deadline: events.append("shutdown") or ShutdownReport())
     app._capture_window_placement = lambda: {"visible": app.window.isVisible()}
+    app._validator_tab = SimpleNamespace(stop_polling=lambda: None, tell_before_exit=lambda: events.append("last word"))
     app.window.show()
     app._window_shown = True
 
@@ -67,7 +68,7 @@ def test_hidden_window_keeps_qt_running_until_the_jobs_finish(no_config_writer, 
     assert watchdog.isActive()  # the application ended the loop itself
     watchdog.stop()
     assert not closing.isAccepted()
-    assert events == [("save", {"visible": True}), "begin", ("heartbeat", False), "shutdown"]
+    assert events == [("save", {"visible": True}), "begin", ("heartbeat", False), "shutdown", "last word"]
     assert app._shutdown_report.completed
 
 

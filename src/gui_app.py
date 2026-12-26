@@ -1121,6 +1121,9 @@ class MegabonkApp:
             timed_out=report.timed_out_resources,
             elapsed_ms=report.elapsed_ms,
         )
+        validator_tab = self.__dict__.get("_validator_tab")
+        if validator_tab is not None:
+            validator_tab.tell_before_exit()
         if report.timed_out_resources:
             log_runtime_event(
                 "application.shutdown.forced",

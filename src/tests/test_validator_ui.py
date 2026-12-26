@@ -112,6 +112,15 @@ class ValidatorUITests(unittest.TestCase):
                 self.assertIn('The audit settings of Windows may not be back', text)
             self.assertEqual(self.button.property('tone'), 'warning')
 
+    def test_audit_settings_left_behind_are_told_before_the_scanner_exits(self):
+        tab = self.tab()
+        with patch('ui.validator.show_app_notice') as notice:
+            tab.tell_before_exit()
+            notice.assert_not_called()
+            self.controller.value['problems'] = {'audit': 'not_restored'}
+            tab.tell_before_exit()
+        self.assertIn('The audit settings of Windows may not be back', notice.call_args.kwargs['message'])
+
     def test_a_lost_observer_is_told(self):
         tab = self.tab()
         self.controller.value.update(state='stopped', error='observer_stopped')
