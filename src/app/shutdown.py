@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import time
-import math
 from typing import Callable
 
 
@@ -48,39 +47,22 @@ class ShutdownDeadline:
         return self.remaining_seconds() <= 0.0
 
 
-def _validator_budget(validator):
-    # Keep the optional package boundary and normal no-Validator shutdown.
-    budget = getattr(validator, "close_budget_seconds", None)
-    if type(budget) in (float, int) and math.isfinite(budget) and 0 < budget <= 60:
-        return float(budget)
-    return None
-
-
 def application_shutdown_deadline(validator, *, clock=time.monotonic):
-    budget = _validator_budget(validator)
     seconds = DEFAULT_SHUTDOWN_TIMEOUT_SECONDS
-    if budget is not None:
-        seconds = max(seconds, budget + VALIDATOR_SHUTDOWN_RESERVE_SECONDS)
+    if validator is not None:  # the package is optional
+        seconds = max(seconds, validator.close_budget_seconds + VALIDATOR_SHUTDOWN_RESERVE_SECONDS)
     return ShutdownDeadline.after(seconds, clock=clock)
 
 
 def validator_shutdown_deadline(validator, deadline):
-    budget = _validator_budget(validator)
-    if budget is None:
-        expires = min(deadline.expires_at, deadline.started_at + 5.0)
-    else:
-        expires = min(deadline.started_at + budget,
-                      max(deadline.started_at, deadline.expires_at - VALIDATOR_SHUTDOWN_RESERVE_SECONDS))
+    expires = min(deadline.started_at + validator.close_budget_seconds,
+                  max(deadline.started_at, deadline.expires_at - VALIDATOR_SHUTDOWN_RESERVE_SECONDS))
     return ShutdownDeadline(deadline.started_at, expires, deadline._clock)
 
 
-def close_validator(validator, deadline, *, timeout=None):
+def close_validator(validator, deadline):
     close_deadline = validator_shutdown_deadline(validator, deadline)
-    remaining = close_deadline.remaining_seconds()
-    wait = remaining if timeout is None else min(remaining, max(0.0, timeout))
-    if _validator_budget(validator) is not None:
-        return validator.close(timeout=wait, deadline=close_deadline.expires_at)
-    return validator.close(timeout=wait)
+    return validator.close(timeout=close_deadline.remaining_seconds(), deadline=close_deadline.expires_at)
 
 
 @dataclass(frozen=True)

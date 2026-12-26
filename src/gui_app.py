@@ -40,8 +40,6 @@ from app.shutdown import (
     ShutdownDeadline,
     ShutdownReport,
     application_shutdown_deadline,
-    validator_shutdown_deadline,
-    close_validator,
 )
 from infra.crash_journal import log_runtime_event
 from infra.supporter_access_client import SupporterAccessClient
@@ -1110,10 +1108,7 @@ class MegabonkApp:
         validator = getattr(getattr(self, "coordinator", None), "validator", None)
         deadline = self.__dict__.get("_pending_shutdown_deadline") or application_shutdown_deadline(validator)
         log_runtime_event("application.shutdown.begin")
-        if self.__dict__.get("_validator_close_poll_finished", False):
-            report = self.runtime.shutdown(deadline, validator_timeout=0.0)
-        else:
-            report = self.runtime.shutdown(deadline)
+        report = self.runtime.shutdown(deadline)
         if self.__dict__.get("_async_close_io", False):
             if not config_save_shutdown_complete():
                 report = replace(report, timed_out_resources=(*report.timed_out_resources, "config_save"))
@@ -1367,64 +1362,46 @@ class MegabonkApp:
         if self._close_in_progress:
             event.accept()
             return
-        if self._is_shutting_down or self.__dict__.get("_validator_close_pending", False):
+        if self._is_shutting_down or self.__dict__.get("_close_io_pending", False):
             event.ignore()
             return
         handler = self._close_protocol_handler or getattr(self, "on_closing", None)
-        validator = getattr(getattr(self, "coordinator", None), "validator", None)
         begin_io = getattr(getattr(self, "runtime", None), "begin_shutdown_io", None)
-        if (validator is not None or callable(begin_io)) and callable(handler) and handler == self.on_closing:
-            # The observer and network sender need time to flush their final
-            # evidence, but joining them inside a close event freezes Qt. Keep
-            # the window alive and the event loop running until they finish.
+        if callable(begin_io) and callable(handler) and handler == self.on_closing:
+            # Flush queued settings, recording I/O and the last Validator
+            # packets without blocking Qt.
             event.ignore()
             if self.__dict__.get("_window_shown", False):
                 self._pending_window_placement = self._capture_window_placement()
-            self._validator_close_pending = True
+            self._close_io_pending = True
+            validator = getattr(getattr(self, "coordinator", None), "validator", None)
             self._pending_shutdown_deadline = application_shutdown_deadline(validator)
-            validator_deadline = validator_shutdown_deadline(validator, self._pending_shutdown_deadline)
-            self._async_close_io = callable(begin_io)
-            if self._async_close_io:
-                validator_tab = self.__dict__.get("_validator_tab")
-                if validator_tab is not None:
-                    validator_tab.stop_polling()
-                placement = self.__dict__.get("_pending_window_placement")
-                if placement is not None and placement != config.user_config.get(self._WINDOW_PLACEMENT_KEY):
-                    config.user_config[self._WINDOW_PLACEMENT_KEY] = placement
-                    if not config.profile_read_only_reason():
-                        request_config_save((self._WINDOW_PLACEMENT_KEY,), placement)
-                begin_config_save_shutdown()
-                begin_io(self._pending_shutdown_deadline)
+            self._async_close_io = True
+            validator_tab = self.__dict__.get("_validator_tab")
+            if validator_tab is not None:
+                validator_tab.stop_polling()
+            placement = self.__dict__.get("_pending_window_placement")
+            if placement is not None and placement != config.user_config.get(self._WINDOW_PLACEMENT_KEY):
+                config.user_config[self._WINDOW_PLACEMENT_KEY] = placement
+                if not config.profile_read_only_reason():
+                    request_config_save((self._WINDOW_PLACEMENT_KEY,), placement)
+            begin_config_save_shutdown()
+            begin_io(self._pending_shutdown_deadline)
             self.window.hide()
-            validator_finished = validator is None
 
-            def poll_validator_close() -> None:
-                nonlocal validator_finished
-                if self._async_close_io:
-                    deadline = self._pending_shutdown_deadline
-                    io_finished = self.runtime.poll_shutdown_io(deadline)
-                    if not deadline.expired() and (not io_finished or not config_save_shutdown_complete()):
-                        QTimer.singleShot(25, poll_validator_close)
-                        return
-                elif not validator_finished and not validator_deadline.expired():
-                    try:
-                        validator_finished = bool(close_validator(
-                            validator, self._pending_shutdown_deadline, timeout=0.0))
-                    except Exception:
-                        # Let the normal shutdown path record the failure.
-                        pass
-                    if not validator_finished:
-                        QTimer.singleShot(25, poll_validator_close)
-                        return
-                self._validator_close_poll_finished = True
+            def poll_close_io() -> None:
+                deadline = self._pending_shutdown_deadline
+                io_finished = self.runtime.poll_shutdown_io(deadline)
+                if not deadline.expired() and (not io_finished or not config_save_shutdown_complete()):
+                    QTimer.singleShot(25, poll_close_io)
+                    return
                 try:
                     handler()
                 finally:
-                    # Hiding a window does not emit lastWindowClosed, so end
-                    # the event loop explicitly after all shutdown steps.
+                    # A hidden window does not emit lastWindowClosed.
                     self.qt_app.quit()
 
-            QTimer.singleShot(0, poll_validator_close)
+            QTimer.singleShot(0, poll_close_io)
             return
         if callable(handler):
             event.ignore()
@@ -1441,14 +1418,14 @@ class MegabonkApp:
         event.accept()
 
     def after(self, delay_ms: int, callback):
-        if self.__dict__.get("_is_shutting_down", False) or self.__dict__.get("_validator_close_pending", False):
+        if self.__dict__.get("_is_shutting_down", False) or self.__dict__.get("_close_io_pending", False):
             return None
         invoker = self.__dict__.get("_invoker")
         if invoker is None:
             return None
 
         def run_if_alive() -> None:
-            if not self.__dict__.get("_is_shutting_down", False) and not self.__dict__.get("_validator_close_pending", False):
+            if not self.__dict__.get("_is_shutting_down", False) and not self.__dict__.get("_close_io_pending", False):
                 callback()
 
         try:
@@ -1464,14 +1441,14 @@ class MegabonkApp:
 
     def marshal_to_ui(self, callback) -> bool:
         """Queue a guarded UI callback, or drop it once teardown has begun."""
-        if self.__dict__.get("_is_shutting_down", False) or self.__dict__.get("_validator_close_pending", False):
+        if self.__dict__.get("_is_shutting_down", False) or self.__dict__.get("_close_io_pending", False):
             return False
         invoker = self.__dict__.get("_invoker")
         if invoker is None:
             return False
 
         def run_if_alive() -> None:
-            if not self.__dict__.get("_is_shutting_down", False) and not self.__dict__.get("_validator_close_pending", False):
+            if not self.__dict__.get("_is_shutting_down", False) and not self.__dict__.get("_close_io_pending", False):
                 callback()
 
         try:

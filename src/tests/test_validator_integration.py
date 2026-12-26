@@ -9,27 +9,6 @@ SOURCE = str(Path(__file__).resolve().parents[1])
 
 
 class ValidatorIntegrationTests(unittest.TestCase):
-    def test_observation_needs_the_switch_and_consent_to_a_local_receiver(self):
-        import os
-        from unittest.mock import Mock
-        from app.validator import enable_validator
-        local, switch = 'http://127.0.0.1:18270', 'BONKSCANNER_VALIDATOR_CATALOGUE_READ_TEST'
-        for base, allow, value in ((local, True, None), (local, True, '0'), (local, False, '1'),
-                                   ('https://example.com', True, '1'), ('http://192.0.2.1:18270', True, '1'),
-                                   ('https://127.0.0.1:18270', True, '1')):
-            controller = Mock()
-            with self.subTest(base=base, allow=allow, value=value), \
-                    patch.dict(os.environ, {} if value is None else {switch: value}, clear=True):
-                self.assertEqual(enable_validator(controller, base, allow_loopback=allow), (False, 'local_opt_in_required'))
-                controller.enable.assert_not_called()
-        controller = Mock()
-        with patch.dict(os.environ, {switch: '1'}, clear=True):
-            controller.enable.return_value = True
-            self.assertEqual(enable_validator(controller, local, allow_loopback=True), (True, None))
-            controller.enable.assert_called_once_with(local, allow_loopback=True)
-            controller.enable.return_value = False
-            self.assertEqual(enable_validator(controller, local, allow_loopback=True), (False, None))
-
     def test_adapter_starts_no_observation(self):
         from app.validator import create_validator_controller
         controller = create_validator_controller()

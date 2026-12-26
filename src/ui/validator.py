@@ -11,11 +11,11 @@ from PySide6.QtWidgets import (
 )
 
 from app import config
-from app.validator import enable_validator
 from ui import i18n as l10n
 
 
 SETTINGS_KEY = 'LIVE_VALIDATOR'
+OVER = ('finished', 'failed', 'expired')  # nothing more is sent for such a run
 
 
 def _preferences(settings):
@@ -44,7 +44,6 @@ class ValidatorTab(QScrollArea):
         self.header_button.setText('VAL')
         self.header_button.setIconSize(QSize(10, 10))
         self._startup_checked = False
-        self._activation_error = None
 
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.NoFrame)
@@ -85,7 +84,10 @@ class ValidatorTab(QScrollArea):
         self.delivery = self._plain_label()
         self.delivery.setObjectName('dialogHint')
         run_layout.addWidget(self.delivery)
-        self._report = None  # address of the shown run's page
+        self.previous = self._plain_label()
+        self.previous.setObjectName('dialogHint')
+        run_layout.addWidget(self.previous)
+        self._report = None  # address of the page the button opens
         self.open_report = l10n.localized(QPushButton, l10n.tr('Open Validator report'))
         self.open_report.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self._report)))
         run_layout.addWidget(self.open_report, alignment=Qt.AlignLeft)
@@ -203,10 +205,8 @@ class ValidatorTab(QScrollArea):
             self._show_settings_feedback(l10n.tr('Validator service settings saved.'))
 
     def _enable(self):
-        self.refresh()
         base, allow_loopback = self._endpoint()
-        enabled, refusal = enable_validator(self.controller, base, allow_loopback=allow_loopback)
-        self._activation_error = None if enabled else refusal or 'activation_failed'
+        self.controller.enable(base, allow_loopback=allow_loopback)
         self.refresh()
 
     def _disable(self):
@@ -224,60 +224,41 @@ class ValidatorTab(QScrollArea):
             return
         snapshot = self.controller.snapshot()
         state = snapshot['state']
-        active_id = snapshot['active_run_id']
-        runs = snapshot['delivery']['runs']
-        run = runs.get(active_id, {})
-        limited = active_id and state == 'partial'
-        if limited:
-            state = 'observing'
+        waiting = (l10n.tr('Waiting for run'), l10n.tr('Waiting for a supported game run'), 'pending')
         observing = l10n.tr('Collecting')
         labels = {
             'disabled': (l10n.tr('Off'), l10n.tr('Validator is off'), 'idle'),
             'starting': (l10n.tr('Starting'), l10n.tr('Waiting for administrator confirmation'), 'pending'),
-            'waiting_game': (l10n.tr('Waiting for run'), l10n.tr('Waiting for a supported game run'), 'pending'),
+            'waiting_game': waiting,
+            'ambiguous_game': (l10n.tr('Unavailable'),
+                               l10n.tr('Two copies of the game are open. Close one of them.'), 'warning'),
+            'preparing': (l10n.tr('Starting'),
+                          l10n.tr('Getting ready. A run started now will not be confirmed.'), 'pending'),
+            'waiting_run': waiting,
             'observing': (observing, observing, 'active'),
-            'partial': (l10n.tr('Limited'), l10n.tr('Observation interrupted'), 'warning'),
             'unsupported': (l10n.tr('Unavailable'), l10n.tr('Unsupported game profile'), 'warning'),
             'stopping': (l10n.tr('Stopping'), l10n.tr('Stopping'), 'idle'),
             'stopped': (l10n.tr('Off'), l10n.tr('Observer stopped'), 'warning'),
         }
         short, detail, tone = labels.get(state, (l10n.tr('Unknown'), l10n.tr('Unknown'), 'warning'))
         error_labels = {
-            'local_opt_in_required': l10n.tr('Validator requires local test opt-in and loopback consent.'),
-            'activation_failed': l10n.tr('Validator could not start.'),
             'invalid_service_url': l10n.tr('Invalid service address'),
             'observer_not_started': l10n.tr('Administrator permission was not granted.'),
             'observer_stopped': l10n.tr('Observation interrupted'),
         }
-        delivery_state = snapshot['report_delivery']
-        # A partial snapshot before the first run cannot imply a run interruption.
-        if (state == 'partial' and not active_id and snapshot['enabled'] and not runs
-                and not delivery_state and not snapshot['error'] and not self._activation_error):
-            detail = f"{short} · {l10n.tr('Waiting for run')}"
-        if delivery_state:
-            delivery_label = {'finalizing': l10n.tr('Finalizing'),
-                              'confirmed': l10n.tr('Completion confirmed'),
-                              'unconfirmed': l10n.tr('Completion is unconfirmed')}[delivery_state]
-            detail = f'{detail} · {delivery_label}'
-            if delivery_state == 'unconfirmed':
-                tone = 'warning'
-        error = (self._activation_error if self._activation_error == 'local_opt_in_required'
-                 else snapshot['error'] or self._activation_error)
-        if error:
-            if self._activation_error and state == 'disabled':
-                short = l10n.tr('Unavailable')
-            detail = f"{detail} · {error_labels.get(error, l10n.tr('Incomplete observation'))}"
-            tone = 'warning'
+        issues = []
+        if snapshot['error']:
+            issues.append(error_labels.get(snapshot['error'], l10n.tr('Incomplete observation')))
+        if 'audit' in snapshot['problems']:
+            issues.append(l10n.tr('The audit settings of Windows may not be back to what they were.'))
         if state == 'observing':
-            issues = []
-            if limited and not error:
-                issues.append(l10n.tr('Observation interrupted'))
+            run = snapshot['delivery']['runs'].get(snapshot['active_run_id'], {})
             if run.get('status') in ('retrying', 'failed', 'expired'):
                 issues.append(l10n.tr('Retrying delivery') if run['status'] == 'retrying'
                               else l10n.tr('Delivery interrupted'))
-            if issues:
-                detail = ' · '.join((str(detail), *map(str, issues)))
-                tone = 'warning'
+        if issues:
+            detail = ' · '.join((str(detail), *map(str, issues)))
+            tone = 'warning'
         caption = l10n.tr('Validator · {p0}', p0=short)
         if self.header_button.accessibleName() != caption:
             self.header_button.setAccessibleName(caption)
@@ -303,38 +284,40 @@ class ValidatorTab(QScrollArea):
                 widget.setEnabled(not snapshot['busy'])
 
     def _refresh_delivery(self, snapshot):
-        runs = snapshot['delivery']['runs']
-        active_id = snapshot['active_run_id']
-        if active_id:
-            run = runs.get(active_id, {}) if snapshot['enabled'] else {}
-        else:
-            run = next(reversed(runs.values()), {})
+        runs = list(snapshot['delivery']['runs'].values())
+        run = runs[-1] if runs else {}  # the active one, if there is one
+        previous = {}  # only the run right before: the player would take an older result for its own
+        if snapshot['active_run_id'] and len(runs) > 1 and runs[-2]['status'] in OVER:
+            previous = runs[-2]
+        for label, message in (
+                (self.delivery, self._delivery_text(run) if run else ''),
+                (self.previous, l10n.tr('Previous run: {p0}', p0=self._outcome(previous)) if previous else '')):
+            label.setVisible(bool(message))
+            label.setText(message)
+            label.setToolTip(str(message))
+            label.setAccessibleDescription(str(message))
+        self._report = (previous or run).get('report')
+        self.open_report.setVisible(bool(self._report))
+
+    def _delivery_text(self, run):
+        outcome = self._outcome(run)
+        if run['result']:
+            return outcome
         delivery_states = {'enrolling': l10n.tr('Registering session'),
                            'active': l10n.tr('Connected'), 'retrying': l10n.tr('Retrying delivery'),
                            'finish_pending': l10n.tr('Sending final data'),
                            'expired': l10n.tr('Observation interrupted'), 'failed': l10n.tr('Delivery interrupted')}
-        results = {'favorable': l10n.tr('Run confirmed'), 'not_confirmed': l10n.tr('Run not confirmed'),
-                   'violation': l10n.tr('Violation found')}
-        status = run.get('status')
-        if run.get('finish_requested') and status not in ('finished', 'failed', 'expired'):
-            status = 'finish_pending'
-        if not snapshot['delivery']['configured']:
-            message = l10n.tr('Service not configured; local observation only')
-        else:
-            message = results.get(run.get('result')) or l10n.tr(
-                'Delivery: {p0}', p0=delivery_states.get(status, l10n.tr('Waiting')))
-        notice = self._connection_notice(run)
-        if notice:
-            message = f'{message} · {notice}'
-        self.delivery.setText(message)
-        self.delivery.setToolTip(str(message))
-        self.delivery.setAccessibleDescription(str(message))
-        self._report = run.get('report')
-        self.open_report.setVisible(bool(self._report))
+        status = 'finish_pending' if run['finish_requested'] and run['status'] not in OVER else run['status']
+        message = l10n.tr('Delivery: {p0}', p0=delivery_states[status])
+        return f'{message} · {outcome}' if outcome else message
 
     @staticmethod
-    def _connection_notice(run):
-        status, reason = run.get('status'), run.get('failure_reason')
+    def _outcome(run):
+        """The result of a run, or what keeps it from having one."""
+        status, reason = run['status'], run['failure_reason']
+        if run['result']:
+            return {'favorable': l10n.tr('Run confirmed'), 'not_confirmed': l10n.tr('Run not confirmed'),
+                    'violation': l10n.tr('Violation found')}[run['result']]
         if status == 'retrying':
             return l10n.tr('Connection interrupted; delivery retries continue.')
         if status == 'expired':

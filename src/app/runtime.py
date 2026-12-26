@@ -308,7 +308,7 @@ class AppRuntime:
         self._shutdown_timeouts.append(name)
         return False
 
-    def shutdown(self, deadline: ShutdownDeadline, *, validator_timeout: float | None = None) -> ShutdownReport:
+    def shutdown(self, deadline: ShutdownDeadline) -> ShutdownReport:
         if self._shutdown_report is not None:
             return self._shutdown_report
         # A system quit can leave the polling loop before the close job finishes.
@@ -321,8 +321,7 @@ class AppRuntime:
         timed_out: list[str] = []
         validator = getattr(self.coordinator, 'validator', None)
         if validator is not None and self._shutdown_jobs is None:
-            stopped = self._step('validator', lambda: close_validator(
-                validator, deadline, timeout=validator_timeout))
+            stopped = self._step('validator', lambda: close_validator(validator, deadline))
             if stopped is False:
                 timed_out.append('validator')
         self._step("hotkeys", self.ports.stop_hotkeys)

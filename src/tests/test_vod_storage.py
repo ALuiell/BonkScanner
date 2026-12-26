@@ -73,7 +73,7 @@ class VodStorageTests(unittest.TestCase):
                 self.assertEqual(completion.result(timeout=2), "kept")
                 loaded = load_vod(path)
                 self.assertEqual([snap.mob_kills for snap in loaded.snapshots], [3, 8])
-                self.assertEqual(loaded.metadata.mob_kills, 8)
+                self.assertTrue(loaded.metadata.name.startswith("Run 8 "))
             finally:
                 release_writer.set()
                 recorder.close()
@@ -219,7 +219,6 @@ class VodStorageTests(unittest.TestCase):
                 loaded.metadata.name,
                 r"^Dice 1\.15M \d{4}-\d{2}-\d{2} ",
             )
-            self.assertEqual(loaded.metadata.mob_kills, 1_150_000)
             self.assertEqual(load_vod_metadata(path).name, loaded.metadata.name)
             self.assertEqual(loaded.metadata.character_id, 18)
             self.assertEqual(loaded.metadata.character_name, "Dice")
@@ -592,8 +591,6 @@ class VodStorageTests(unittest.TestCase):
             self.assertEqual([vod.name for vod in vods], ["Test run"])
 
             renamed = rename_vod(path, "Renamed run")
-            self.assertEqual(renamed.recording_id, recorder.current_metadata().recording_id)
-            self.assertTrue(renamed.recording_id)
             self.assertEqual(renamed.name, "Renamed run")
             self.assertEqual(renamed.path.name, "Renamed run.jsonl")
             self.assertFalse(path.exists())

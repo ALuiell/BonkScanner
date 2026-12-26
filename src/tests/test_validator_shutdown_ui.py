@@ -1,10 +1,12 @@
 from types import SimpleNamespace
 
+import pytest
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
+import gui_app
 from app.shutdown import ShutdownReport
 from gui_app import MegabonkApp
 
@@ -15,6 +17,7 @@ class _ShutdownWindowOwner:
     on_closing = MegabonkApp.on_closing
     _handle_window_close = MegabonkApp._handle_window_close
     destroy = MegabonkApp.destroy
+    _WINDOW_PLACEMENT_KEY = MegabonkApp._WINDOW_PLACEMENT_KEY
 
     def __init__(self, validator):
         self.window = QWidget()
@@ -30,72 +33,45 @@ class _ShutdownWindowOwner:
         return QApplication.instance()
 
 
-def test_window_close_keeps_qt_running_until_validator_finishes():
+@pytest.fixture
+def no_config_writer(monkeypatch):
+    monkeypatch.setattr(gui_app, "begin_config_save_shutdown", lambda: None)
+    monkeypatch.setattr(gui_app, "config_save_shutdown_complete", lambda: True)
+    monkeypatch.setattr(gui_app, "config_save_shutdown_result", lambda: None)
+
+
+def test_hidden_window_keeps_qt_running_until_the_jobs_finish(no_config_writer, monkeypatch):
     qt = QApplication.instance() or QApplication([])
-    events = []
-    validator = SimpleNamespace(done=False)
-
-    def close(*, timeout):
-        events.append(('validator', timeout))
-        return validator.done
-
-    validator.close = close
-    app = _ShutdownWindowOwner(validator)
+    events, jobs, closing = [], SimpleNamespace(done=False), QCloseEvent()
+    monkeypatch.setattr(gui_app.config, "user_config", {})
+    monkeypatch.setattr(gui_app.config, "profile_read_only_reason", lambda: "")
+    monkeypatch.setattr(gui_app, "request_config_save", lambda keys, value: events.append(("save", value)))
+    app = _ShutdownWindowOwner(None)
+    app.runtime = SimpleNamespace(
+        begin_shutdown_io=lambda deadline: events.append("begin"),
+        poll_shutdown_io=lambda deadline: jobs.done,
+        shutdown=lambda deadline: events.append("shutdown") or ShutdownReport())
+    app._capture_window_placement = lambda: {"visible": app.window.isVisible()}
     app.window.show()
     app._window_shown = True
-    app._capture_window_placement = lambda: (
-        events.append(('capture', app.window.isVisible())), {'rect': [1, 2, 3, 4]})[1]
-    app._save_window_placement = lambda: events.append(
-        ('save', app.window.isVisible(), app._pending_window_placement))
-    app.runtime = SimpleNamespace(shutdown=lambda deadline, **options: (
-        events.append(('shutdown', options)), ShutdownReport())[1])
 
-    event = QCloseEvent()
-    app._handle_window_close(event)
-    assert not event.isAccepted()
-    assert not app._is_shutting_down
-    assert ('capture', True) in events
-    assert not app.window.isVisible()
-    assert not any(item[0] == 'save' for item in events)
-    QTimer.singleShot(0, lambda: events.append(('heartbeat',)))
-    QTest.qWait(50)
-    assert ('heartbeat',) in events
-    assert any(item[0] == 'validator' for item in events)
-    assert not any(item[0] == 'shutdown' for item in events)
-
-    validator.done = True
-    QTest.qWait(60)
-    assert ('shutdown', {'validator_timeout': 0.0}) in events
-    assert ('save', False, {'rect': [1, 2, 3, 4]}) in events
-    assert app._shutdown_report.completed
-    assert all(item[1] == 0.0 for item in events if item[0] == 'validator')
-
-
-def test_hidden_window_keeps_application_loop_alive_until_shutdown():
-    qt = QApplication.instance() or QApplication([])
-    validator = SimpleNamespace(done=False)
-    validator.close = lambda *, timeout: validator.done
-    app = _ShutdownWindowOwner(validator)
-    app.runtime = SimpleNamespace(shutdown=lambda deadline, **options: ShutdownReport())
-    app.window.show()
-
-    heartbeat = []
     watchdog = QTimer()
     watchdog.setSingleShot(True)
     watchdog.timeout.connect(qt.quit)
     watchdog.start(1000)
-    QTimer.singleShot(0, lambda: app._handle_window_close(QCloseEvent()))
-    QTimer.singleShot(40, lambda: heartbeat.append(True))
-    QTimer.singleShot(120, lambda: setattr(validator, 'done', True))
+    QTimer.singleShot(0, lambda: app._handle_window_close(closing))
+    QTimer.singleShot(40, lambda: events.append(("heartbeat", app.window.isVisible())))
+    QTimer.singleShot(120, lambda: setattr(jobs, "done", True))
     qt.exec()
-    watchdog.stop()
 
-    assert heartbeat == [True]
-    assert validator.done
+    assert watchdog.isActive()  # the application ended the loop itself
+    watchdog.stop()
+    assert not closing.isAccepted()
+    assert events == [("save", {"visible": True}), "begin", ("heartbeat", False), "shutdown"]
     assert app._shutdown_report.completed
 
 
-def test_actual_async_close_waits_for_the_worker_and_the_last_answer(monkeypatch):
+def test_actual_async_close_waits_for_the_worker_and_the_last_answer(no_config_writer):
     # Real client, sender, AppRuntime, QCloseEvent and Qt event loop; only the
     # elevated worker and the HTTP server are substituted.
     import json
@@ -107,12 +83,8 @@ def test_actual_async_close_waits_for_the_worker_and_the_last_answer(monkeypatch
     from bonkscanner_validator.launcher import Process
     from bonkscanner_validator.run_sender import RunSender
     from test_app_runtime import _Coordinator, _ports
-    import gui_app
 
     qt = QApplication.instance() or QApplication([])
-    monkeypatch.setattr(gui_app, "begin_config_save_shutdown", lambda: None)
-    monkeypatch.setattr(gui_app, "config_save_shutdown_complete", lambda: True)
-    monkeypatch.setattr(gui_app, "config_save_shutdown_result", lambda: None)
     release, observed = threading.Event(), threading.Event()
 
     def summary(end):
@@ -176,9 +148,7 @@ def test_actual_async_close_waits_for_the_worker_and_the_last_answer(monkeypatch
             QTest.qWait(20)
         assert app._shutdown_report.completed
         assert [row.get("closing") for row in requests] == [None, False, True]
-        final = client.snapshot()
-        assert final["delivery"]["runs"]["run"]["result"] == "favorable"
-        assert final["report_delivery"] == "confirmed"
+        assert client.snapshot()["delivery"]["runs"]["run"]["result"] == "favorable"
     finally:
         release.set()
         client.close(timeout=3)

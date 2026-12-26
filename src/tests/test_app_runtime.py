@@ -255,31 +255,29 @@ class AppRuntimeTests(unittest.TestCase):
     def test_validator_closes_before_everything_else(self) -> None:
         calls: list[str] = []
         coordinator = _Coordinator(calls)
-        coordinator.validator = SimpleNamespace(close=lambda *, timeout: calls.append('validator') or True)
+        coordinator.validator = SimpleNamespace(
+            close_budget_seconds=23., close=lambda **_: calls.append('validator') or True)
         runtime = AppRuntime(coordinator, _ports(calls, []))
 
-        report = runtime.shutdown(ShutdownDeadline.after(), validator_timeout=0.0)
+        report = runtime.shutdown(ShutdownDeadline.after())
 
         self.assertTrue(report.completed)
         self.assertEqual(calls[0], 'validator')
 
     def test_pending_validator_at_shutdown_is_reported_as_timeout(self) -> None:
         coordinator = _Coordinator([])
-        timeouts = []
-        coordinator.validator = SimpleNamespace(
-            close=lambda *, timeout: timeouts.append(timeout) or False)
+        coordinator.validator = SimpleNamespace(close_budget_seconds=23., close=lambda **_: False)
         runtime = AppRuntime(coordinator, _ports([], []))
 
-        report = runtime.shutdown(ShutdownDeadline.after(), validator_timeout=0.0)
+        report = runtime.shutdown(ShutdownDeadline.after())
 
-        self.assertEqual(timeouts, [0.0])
         self.assertEqual(report.timed_out_resources, ('validator',))
 
     def test_window_close_polls_the_validator_without_waiting_on_qt(self):
         for closed, late in ((True, ()), (False, ('validator',))):
             with self.subTest(closed=closed):
                 coordinator = _Coordinator([])
-                coordinator.validator = SimpleNamespace(close=lambda *, timeout: True)
+                coordinator.validator = SimpleNamespace(close_budget_seconds=23.)
                 runtime = AppRuntime(coordinator, _ports([], []))
                 close = Future()
                 runtime._begin_validator_close = lambda _deadline: close
@@ -301,6 +299,7 @@ def test_validator_shutdown_reserves_time_for_the_other_jobs():
     deadline = application_shutdown_deadline(SimpleNamespace(close_budget_seconds=23.),
                                              clock=lambda: now[0])
     assert deadline.expires_at == 126.
+    assert application_shutdown_deadline(None, clock=lambda: now[0]).expires_at == 115.
     coordinator = _Coordinator([])
     coordinator.validator = SimpleNamespace(close_budget_seconds=23.)
     runtime = AppRuntime(coordinator, _ports([], []))
