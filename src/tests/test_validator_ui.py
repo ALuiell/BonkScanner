@@ -3,9 +3,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QPushButton, QTabWidget, QWidget
 
 from app import config
+from ui.dialogs.shell import show_app_notice
 from ui.validator import SETTINGS_KEY, ValidatorTab
 
 
@@ -21,7 +23,7 @@ def delivered_run(**changes):
 class Controller:
     def __init__(self):
         self.value = {'state': 'disabled', 'error': None, 'enabled': False, 'busy': False, 'active_run_id': None,
-                      'problems': {}, 'delivery': delivery()}
+                      'problems': {}, 'settings_left': False, 'delivery': delivery()}
         self.starts = []
         self.stop_options = None
 
@@ -104,7 +106,7 @@ class ValidatorUITests(unittest.TestCase):
 
     def test_audit_settings_left_behind_are_told_also_after_stop(self):
         tab = self.tab()
-        self.controller.value['problems'] = {'audit': 'not_restored'}
+        self.controller.value['settings_left'] = True
         for state in ('waiting_game', 'disabled'):
             self.controller.value['state'] = state
             tab.refresh()
@@ -117,9 +119,18 @@ class ValidatorUITests(unittest.TestCase):
         with patch('ui.validator.show_app_notice') as notice:
             tab.tell_before_exit()
             notice.assert_not_called()
-            self.controller.value['problems'] = {'audit': 'not_restored'}
+            self.controller.value['settings_left'] = True
             tab.tell_before_exit()
         self.assertIn('The audit settings of Windows may not be back', notice.call_args.kwargs['message'])
+        self.assertIsNotNone(notice.call_args.kwargs['close_after'])  # the player may have left already
+
+    def test_a_notice_nobody_answers_closes_by_itself(self):
+        watchdog = QTimer(singleShot=True)
+        watchdog.timeout.connect(lambda: QApplication.activeModalWidget().reject())
+        watchdog.start(5000)
+        show_app_notice(None, title='Title', message='Message', close_after=0)
+        self.assertTrue(watchdog.isActive())
+        watchdog.stop()
 
     def test_a_lost_observer_is_told(self):
         tab = self.tab()

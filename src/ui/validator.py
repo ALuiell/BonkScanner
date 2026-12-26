@@ -211,8 +211,8 @@ class ValidatorTab(QScrollArea):
 
     def tell_before_exit(self):
         """The Validator has ended and nobody will look at this tab again."""
-        if 'audit' in self.controller.snapshot()['problems']:
-            show_app_notice(self, title=l10n.tr('Live Validator'), message=_settings_left(), danger=True)
+        if self.controller.snapshot()['settings_left']:
+            show_app_notice(self, title=l10n.tr('Live Validator'), message=_settings_left(), danger=True, close_after=30)
 
     def _enable(self):
         base, allow_loopback = self._endpoint()
@@ -259,7 +259,7 @@ class ValidatorTab(QScrollArea):
         issues = []
         if snapshot['error']:
             issues.append(error_labels.get(snapshot['error'], l10n.tr('Incomplete observation')))
-        if 'audit' in snapshot['problems']:
+        if snapshot['settings_left']:
             issues.append(_settings_left())
         if state == 'observing':
             run = snapshot['delivery']['runs'].get(snapshot['active_run_id'], {})

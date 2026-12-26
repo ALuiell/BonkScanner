@@ -199,7 +199,7 @@ class LazyTabsTests(unittest.TestCase):
             validator.stop_polling()
             snapshot = {
                 "state": "waiting_game", "error": None, "enabled": True, "busy": True, "active_run_id": None,
-                "problems": {}, "delivery": {"runs": {}},
+                "problems": {}, "settings_left": False, "delivery": {"runs": {}},
             }
             with patch.object(validator.controller, "snapshot", return_value=snapshot):
                 validator._poll()

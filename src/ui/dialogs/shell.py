@@ -34,7 +34,7 @@ from ui import i18n as l10n
 
 from html import escape
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
@@ -354,7 +354,9 @@ def show_app_notice(
     subtitle: str = "",
     danger: bool = False,
     button_text: str = "Close",
+    close_after: int | None = None,
 ) -> None:
+    """``close_after``: seconds until the notice closes by itself, when nobody may be there to do it."""
     dialog = AppNoticeDialog(
         parent,
         title=title,
@@ -363,6 +365,11 @@ def show_app_notice(
         danger=danger,
         button_text=button_text,
     )
+    if close_after is not None:
+        timer = QTimer(dialog)
+        timer.setSingleShot(True)
+        timer.timeout.connect(dialog.accept)
+        timer.start(close_after * 1000)
     try:
         dialog.exec()
     finally:
